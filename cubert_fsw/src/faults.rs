@@ -1,0 +1,40 @@
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use bitflags::bitflags;
+
+bitflags! {
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct FaultFlags: u32 {
+        const BATTERY_UNDERVOLT = 1 << 0;
+        const BATTERY_OVERVOLT = 1 << 1;
+        const OVERCURRENT = 1 << 2;
+        const COMMS_LOST = 1 << 3;
+        const OVERHEAT = 1 << 4;
+        const SENSOR_DROPOUT = 1 << 5;
+        const HW_INIT_FAIL = 1 << 6;
+    }
+}
+
+impl defmt::Format for FaultFlags {
+    fn format(&self, f: defmt::Formatter) {
+        defmt::write!(f, "FaultFlags({=u32:#010b})", self.bits())
+    }
+}
+
+static FLAGS: AtomicU32 = AtomicU32::new(0);
+
+pub fn set(flags: FaultFlags) {
+    FLAGS.fetch_or(flags.bits(), Ordering::Relaxed);
+}
+
+pub fn clear(flags: FaultFlags) {
+    FLAGS.fetch_and(!flags.bits(), Ordering::Relaxed);
+}
+
+pub fn get() -> FaultFlags {
+    FaultFlags::from_bits_truncate(FLAGS.load(Ordering::Relaxed))
+}
+
+pub fn any() -> bool {
+    FLAGS.load(Ordering::Relaxed) != 0
+}

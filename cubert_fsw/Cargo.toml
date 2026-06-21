@@ -5,9 +5,11 @@ edition = "2021"
 version = "0.1.0"
 
 [dependencies]
+bitflags = "2.13.0"
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 defmt = { version = "0.3", features = ["encoding-rzcobs"] }
 defmt-brtt = { version = "0.1", default-features = false, features = ["rtt"] }
+embedded-hal = "1.0"
 micromath = "2.1.0"
 panic-probe = { version = "0.3", features = ["print-defmt"] }
 rtic = { version = "2.0.0", features = [ "thumbv7-backend" ] }

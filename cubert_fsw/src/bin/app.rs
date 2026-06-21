@@ -10,8 +10,8 @@ use cubert as _;
     dispatchers = [USART1],
 )]
 mod app {
-    use cubert::SensorData;
-use rtic_monotonics::stm32::prelude::*;
+    use cubert::{SensorData, faults};
+    use rtic_monotonics::stm32::prelude::*;
     use stm32f4xx_hal::{
         adc::{Adc, config::{AdcConfig, SampleTime}},
         gpio::{Analog, Edge, Input, Output, PA1, PA5, PC13, PushPull},
@@ -43,7 +43,6 @@ use rtic_monotonics::stm32::prelude::*;
         defmt::info!("init");
 
         let dp = cx.device;
-
         let mut rcc = dp.RCC.freeze(Config::hsi().sysclk(48.MHz()));
 
         Mono::start(48_000_000);
@@ -52,11 +51,9 @@ use rtic_monotonics::stm32::prelude::*;
         let gpiob = dp.GPIOB.split(&mut rcc);
         let gpioc = dp.GPIOC.split(&mut rcc);
 
-        // setup up built in LED
         let mut led = gpioa.pa5.into_push_pull_output();
         led.set_low();
 
-        // Set up button
         let mut button = gpioc.pc13.into_pull_up_input();
         let mut syscfg = dp.SYSCFG.constrain(&mut rcc);
         let mut exti = dp.EXTI;
@@ -64,33 +61,23 @@ use rtic_monotonics::stm32::prelude::*;
         button.enable_interrupt(&mut exti);
         button.trigger_on_edge(&mut exti, Edge::Falling);
 
-        // set up adc
-        let thermistor_pin = gpioa.pa1.into_analog();
         let adc = Adc::new(dp.ADC1, true, AdcConfig::default(), &mut rcc);
+        let thermistor_pin = gpioa.pa1.into_analog();
 
-        // set up i2c
         let scl = gpiob.pb8.into_alternate::<4>().set_open_drain();
         let sda = gpiob.pb9.into_alternate::<4>().set_open_drain();
         let i2c1 = I2c::new(dp.I2C1, (scl, sda), 100.kHz(), &mut rcc);
 
-        task1::spawn().ok();
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
-
         log_sensor_data::spawn().ok();
+        update_status_led::spawn().ok();
+
+        faults::set(faults::FaultFlags::OVERCURRENT);
 
         (
-            Shared { 
-                led,
-                sensor_data: SensorData::default(),
-            },
-            Local { 
-                syscfg, 
-                button, 
-                i2c1, 
-                adc, 
-                thermistor_pin 
-            },
+            Shared { led, sensor_data: SensorData::default() },
+            Local { syscfg, button, i2c1, adc, thermistor_pin },
         )
     }
 
@@ -102,36 +89,19 @@ use rtic_monotonics::stm32::prelude::*;
         }
     }
 
-    #[task(priority = 1)]
-    async fn task1(_cx: task1::Context) {
-        defmt::info!("Hello from task1!");
-    }
-
-    /// Reads BNO055 Euler angles at 100 Hz via I2C1 (PB8=SCL, PB9=SDA, addr=0x28).
     #[task(priority = 1, local = [i2c1], shared = [sensor_data])]
     async fn read_imu(mut cx: read_imu::Context) {
-        const ADDR: u8 = 0x28;
-        const OPR_MODE: u8 = 0x3D;
-        const EUL_START: u8 = 0x1A;
-
-        // Switch to CONFIG mode then NDOF fusion mode
-        cx.local.i2c1.write(ADDR, &[OPR_MODE, 0x00]).ok();
+        cubert::imu::set_config_mode(cx.local.i2c1).ok();
         Mono::delay(25u64.millis()).await;
-        cx.local.i2c1.write(ADDR, &[OPR_MODE, 0x0C]).ok();
+        cubert::imu::set_ndof_mode(cx.local.i2c1).ok();
         Mono::delay(700u64.millis()).await;
 
         loop {
-            let mut buf = [0u8; 6];
-            if cx.local.i2c1.write_read(ADDR, &[EUL_START], &mut buf).is_ok() {
-                let roll  = i16::from_le_bytes([buf[2], buf[3]]) as f32 / 16.0;
-                let pitch = i16::from_le_bytes([buf[4], buf[5]]) as f32 / 16.0;
-                let yaw   = i16::from_le_bytes([buf[0], buf[1]]) as f32 / 16.0;
-
-                // update sensor data buffer
+            if let Some(imu_data) = cubert::imu::read_euler(cx.local.i2c1) {
                 cx.shared.sensor_data.lock(|d| {
-                    d.imu_data.roll = roll;
-                    d.imu_data.pitch = pitch;
-                    d.imu_data.yaw = yaw;
+                    d.imu_data.yaw = imu_data.yaw;
+                    d.imu_data.roll = imu_data.roll;
+                    d.imu_data.pitch = imu_data.pitch;
                 });
             }
 
@@ -151,7 +121,6 @@ use rtic_monotonics::stm32::prelude::*;
             let r_ntc = R_PULLUP * mv / (VCC_MV - mv);
             let temp_c = cubert::thermistor::resistance_to_temp_c(r_ntc);
 
-            // update sensor data buffer
             cx.shared.sensor_data.lock(|d| {
                 d.temp_c = temp_c;
             });
@@ -160,20 +129,28 @@ use rtic_monotonics::stm32::prelude::*;
         }
     }
 
-    #[task(binds = EXTI15_10, priority = 2, shared = [led], local = [button])]
-    fn on_btn_press(mut cx: on_btn_press::Context) {
-        defmt::info!("Button pressed!");
-        cx.local.button.clear_interrupt_pending_bit();
-        cx.shared.led.lock(|led_pin| led_pin.toggle());
-    }
-
     #[task(priority = 1, shared = [sensor_data])]
     async fn log_sensor_data(mut cx: log_sensor_data::Context) {
         loop {
             cx.shared.sensor_data.lock(|d| {
                 defmt::info!("{}", d);
             });
+
             Mono::delay(100u64.millis()).await;
+        }
+    }
+
+    #[task(priority = 1, shared = [led])]
+    async fn update_status_led(mut cx: update_status_led::Context) {
+        loop {
+            if faults::any() {
+                // toggle LED
+                cx.shared.led.lock(|l| l.toggle());
+            } else {
+                cx.shared.led.lock(|l| l.set_high());
+            }
+
+            Mono::delay(500u64.millis()).await;
         }
     }
 }
