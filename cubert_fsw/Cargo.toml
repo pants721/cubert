@@ -1,6 +1,6 @@
 [package]
 # TODO fix `authors` and `name` if you didn't use `cargo-generate`
-name = "test-app"
+name = "cubert"
 edition = "2021"
 version = "0.1.0"
 
@@ -8,13 +8,11 @@ version = "0.1.0"
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 defmt = { version = "0.3", features = ["encoding-rzcobs"] }
 defmt-brtt = { version = "0.1", default-features = false, features = ["rtt"] }
+micromath = "2.1.0"
 panic-probe = { version = "0.3", features = ["print-defmt"] }
-# TODO(4) Select the correct rtic backend
-rtic = { version = "2.0.0", features = [ "$RTIC_BACKEND" ] }
-# TODO(5) Add hal as dependency
-some-hal = "1.2.3"
-# TODO add a monotonic if you use scheduling
-# rtic-monotonics = { version = "1.0.0", features = [ "cortex-m-systick" ]}
+rtic = { version = "2.0.0", features = [ "thumbv7-backend" ] }
+rtic-monotonics = { version = "2.1.0", features = ["stm32_tim2", "stm32f446re", "cortex-m-systick"] }
+stm32f4xx-hal = { version = "0.23.0", features = ["stm32f446", "rtic2"] }
 
 # cargo build/run
 [profile.dev]
