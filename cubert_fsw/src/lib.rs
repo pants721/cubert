@@ -11,7 +11,7 @@ pub mod sensor_data;
 pub mod thermistor;
 pub mod faults;
 
-pub use sensor_data::{ImuData, SensorData};
+pub use sensor_data::SensorData;
 
 #[defmt::panic_handler]
 fn panic() -> ! {

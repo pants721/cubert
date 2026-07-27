@@ -1,6 +1,5 @@
 #![no_main]
 #![no_std]
-#![feature(type_alias_impl_trait)]
 
 use cubert as _;
 
@@ -91,17 +90,15 @@ mod app {
 
     #[task(priority = 1, local = [i2c1], shared = [sensor_data])]
     async fn read_imu(mut cx: read_imu::Context) {
-        cubert::imu::set_config_mode(cx.local.i2c1).ok();
-        Mono::delay(25u64.millis()).await;
-        cubert::imu::set_ndof_mode(cx.local.i2c1).ok();
-        Mono::delay(700u64.millis()).await;
+        match cubert::imu::init(&mut cx.local.i2c1, &mut Mono).await {
+            Ok(_) => defmt::info!("IMU init ok"),
+            Err(_) => defmt::error!("IMU init failed"),
+        }
 
         loop {
-            if let Some(imu_data) = cubert::imu::read_euler(cx.local.i2c1) {
+            if let Ok(data) = cubert::imu::read_sensor_data(&mut cx.local.i2c1).await {
                 cx.shared.sensor_data.lock(|d| {
-                    d.imu_data.yaw = imu_data.yaw;
-                    d.imu_data.roll = imu_data.roll;
-                    d.imu_data.pitch = imu_data.pitch;
+                    d.imu_data = data;
                 });
             }
 

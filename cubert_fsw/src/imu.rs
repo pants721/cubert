@@ -1,30 +1,126 @@
 use embedded_hal::i2c::I2c;
-
-use crate::ImuData;
+use rtic_monotonics::rtic_time::embedded_hal_async::delay::DelayNs;
 
 const ADDR: u8 = 0x28;
-const OPR_MODE: u8 = 0x3D;
-const EUL_START: u8 = 0x1A;
 
-pub fn set_config_mode<I: I2c>(i2c: &mut I) -> Result<(), I::Error> {
-    i2c.write(ADDR, &[OPR_MODE, 0x00])
+const REG_OPR_MODE: u8 = 0x3D;
+const REG_SENSOR_START: u8 = 0x08;
+const REG_HK_START: u8 = 0x34;
+
+const MODE_CONFIG: u8 = 0x00;
+const MODE_NDOF: u8 = 0x0C;
+const MODE_AMG: u8 = 0x07;
+
+const T_CONFIG_MS: u32 = 10;
+const T_OPMODE_MS: u32 = 25;
+
+#[derive(Debug, defmt::Format)]
+pub enum Error<E> {
+    I2c(E),
+    BadChipId(u8),
 }
 
-pub fn set_ndof_mode<I: I2c>(i2c: &mut I) -> Result<(), I::Error> {
-    i2c.write(ADDR, &[OPR_MODE, 0x0C])
+impl<E> From<E> for Error<E> {
+    fn from(e: E) -> Self {
+        Error::I2c(e)
+    }
 }
 
-pub fn read_euler<I: I2c>(i2c: &mut I) -> Option<ImuData> {
-    let mut buf = [0u8; 6];
-    i2c.write_read(ADDR, &[EUL_START], &mut buf).ok()?;
+#[inline]
+fn parse_vec3(buf: &[u8]) -> [i16; 3] {
+    [
+        i16::from_le_bytes([buf[0], buf[1]]),
+        i16::from_le_bytes([buf[2], buf[3]]),
+        i16::from_le_bytes([buf[4], buf[5]]),
+    ]
+}
 
-    let roll = i16::from_le_bytes([buf[2], buf[3]]) as f32 / 16.0;
-    let pitch = i16::from_le_bytes([buf[4], buf[5]]) as f32 / 16.0;
-    let yaw = i16::from_le_bytes([buf[0], buf[1]]) as f32 / 16.0;
+#[derive(Debug, Default, defmt::Format)]
+pub struct ImuSensorData {
+    pub accel: [i16; 3],
+    pub mag: [i16; 3],
+    pub gyro: [i16; 3],
+}
 
-    Some(ImuData {
-        roll,
-        pitch,
-        yaw,
+impl ImuSensorData {
+    const DATA_LEN: usize = 18;
+}
+
+#[derive(Debug, Default, defmt::Format)]
+pub struct ImuHKData {
+    pub temp: i8,
+    pub calib_stat: u8,
+    pub st_result: u8,
+    pub int_sta: u8,
+    pub sys_clk_status: u8,
+    pub sys_status: u8,
+    pub sys_err: u8,
+}
+
+impl ImuHKData {
+    const DATA_LEN: usize = 7;
+}
+
+#[derive(Debug, Default, defmt::Format)]
+pub struct ImuData {
+    pub sensor_data: ImuSensorData,
+    pub hk_data: ImuHKData,
+}
+
+async fn write_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D, mode: u8) -> Result<(), I::Error> {
+    i2c.write(ADDR, &[REG_OPR_MODE, MODE_CONFIG])?;
+    delay.delay_ms(T_CONFIG_MS).await;
+
+    if mode != MODE_CONFIG {
+        i2c.write(ADDR, &[REG_OPR_MODE, mode])?;
+        delay.delay_ms(T_OPMODE_MS).await;
+    }
+    Ok(())
+}
+
+pub async fn set_config_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), I::Error> {
+    write_mode(i2c, delay, MODE_CONFIG).await
+}
+
+pub async fn set_ndof_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), I::Error> {
+    write_mode(i2c, delay, MODE_NDOF).await
+}
+
+pub async fn set_amg_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), I::Error> {
+    write_mode(i2c, delay, MODE_AMG).await
+}
+
+pub async fn init<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), Error<I::Error>> {
+    set_config_mode(i2c, delay).await?;
+    set_amg_mode(i2c, delay).await?;
+    Ok(())
+}
+
+pub async fn read_sensor_data<I: I2c>(i2c: &mut I) -> Result<ImuData, I::Error> {
+    let mut sensor_buf = [0u8; ImuSensorData::DATA_LEN];
+    i2c.write_read(ADDR, &[REG_SENSOR_START], &mut sensor_buf)?;
+
+    let sensor_data = ImuSensorData {
+        accel: parse_vec3(&sensor_buf[0..6]),
+        mag: parse_vec3(&sensor_buf[6..12]),
+        gyro: parse_vec3(&sensor_buf[12..18]),
+    };
+
+    let mut hk_buf = [0u8; ImuHKData::DATA_LEN];
+    i2c.write_read(ADDR, &[REG_HK_START], &mut hk_buf)?;
+
+    let hk_data = ImuHKData {
+        temp: hk_buf[0] as i8,
+        calib_stat: hk_buf[1],
+        st_result: hk_buf[2],
+        int_sta: hk_buf[3],
+        sys_clk_status: hk_buf[4],
+        sys_status: hk_buf[5],
+        sys_err: hk_buf[6],
+    };
+
+    Ok(ImuData {
+        sensor_data,
+        hk_data,
     })
 }
