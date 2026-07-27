@@ -24,7 +24,6 @@ mod app {
 
     const IMU_POLL_MS: u64 = 10;
     const THERMISTOR_POLL_MS: u64 = 500;
-    const SENSOR_LOG_MS: u64 = 100;
     const TELEMETRY_TX_MS: u64 = 100;
     const STATUS_LED_MS: u64 = 500;
 
@@ -79,7 +78,6 @@ mod app {
 
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
-        log_sensor_data::spawn().ok();
         update_status_led::spawn().ok();
         transmit_telemetry::spawn().ok();
 
@@ -134,17 +132,6 @@ mod app {
             });
 
             Mono::delay(THERMISTOR_POLL_MS.millis()).await;
-        }
-    }
-
-    #[task(priority = 1, shared = [sensor_data])]
-    async fn log_sensor_data(mut cx: log_sensor_data::Context) {
-        loop {
-            cx.shared.sensor_data.lock(|d| {
-                defmt::info!("{}", d);
-            });
-
-            Mono::delay(SENSOR_LOG_MS.millis()).await;
         }
     }
 
