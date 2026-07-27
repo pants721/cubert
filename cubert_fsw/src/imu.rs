@@ -67,7 +67,11 @@ pub struct ImuData {
     pub hk_data: ImuHKData,
 }
 
-async fn write_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D, mode: u8) -> Result<(), I::Error> {
+async fn write_mode<I: I2c, D: DelayNs>(
+    i2c: &mut I,
+    delay: &mut D,
+    mode: u8,
+) -> Result<(), I::Error> {
     i2c.write(ADDR, &[REG_OPR_MODE, MODE_CONFIG])?;
     delay.delay_ms(T_CONFIG_MS).await;
 
@@ -78,7 +82,10 @@ async fn write_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D, mode: u8) ->
     Ok(())
 }
 
-pub async fn set_config_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), I::Error> {
+pub async fn set_config_mode<I: I2c, D: DelayNs>(
+    i2c: &mut I,
+    delay: &mut D,
+) -> Result<(), I::Error> {
     write_mode(i2c, delay, MODE_CONFIG).await
 }
 

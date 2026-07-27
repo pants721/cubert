@@ -9,16 +9,28 @@ use cubert as _;
     dispatchers = [USART1],
 )]
 mod app {
-    use cubert::{SensorData, event::Event, faults, thermistor};
+    use cubert::{
+        event::Event,
+        faults::{self, FaultFlags},
+        state::State,
+        thermistor, SensorData,
+    };
     use rtic_monotonics::stm32::prelude::*;
-    use rtic_sync::{channel::{Receiver, Sender}, make_channel};
-use stm32f4xx_hal::{
-        adc::{Adc, config::{AdcConfig, SampleTime}},
-        gpio::{Analog, Edge, Input, Output, PA1, PA5, PC13, PushPull},
+    use rtic_sync::{
+        channel::{Receiver, Sender},
+        make_channel,
+    };
+    use stm32f4xx_hal::{
+        adc::{
+            config::{AdcConfig, SampleTime},
+            Adc,
+        },
+        gpio::{Analog, Edge, Input, Output, PushPull, PA1, PA5, PC13},
         i2c::I2c,
         pac::{ADC1, I2C1, USART2},
         prelude::*,
-        rcc::Config, serial,
+        rcc::Config,
+        serial,
     };
 
     stm32_tim2_monotonic!(Mono, 1_000_000);
@@ -34,6 +46,7 @@ use stm32f4xx_hal::{
     struct Shared {
         led: PA5<Output<PushPull>>,
         sensor_data: SensorData,
+        state: State,
     }
 
     #[local]
@@ -91,19 +104,20 @@ use stm32f4xx_hal::{
         read_thermistor::spawn().ok();
         update_status_led::spawn().ok();
         transmit_telemetry::spawn().ok();
-
+        run_state_machine::spawn().ok();
 
         (
-            Shared { 
-                led, 
+            Shared {
+                led,
                 sensor_data: SensorData::default(),
+                state: State::Boot,
             },
-            Local { 
-                syscfg, 
-                button, 
-                i2c1, 
-                adc, 
-                thermistor_pin, 
+            Local {
+                syscfg,
+                button,
+                i2c1,
+                adc,
+                thermistor_pin,
                 tx,
                 therm_sender: sender.clone(),
                 imu_sender: sender.clone(),
@@ -123,11 +137,17 @@ use stm32f4xx_hal::{
     #[task(priority = 1, local = [i2c1, imu_sender], shared = [sensor_data])]
     async fn read_imu(mut cx: read_imu::Context) {
         match cubert::imu::init(&mut cx.local.i2c1, &mut Mono).await {
-            Ok(_) => defmt::info!("IMU init ok"),
+            Ok(_) => {
+                defmt::info!("IMU init ok");
+                cx.local.imu_sender.try_send(Event::ImuReady).ok();
+            }
             Err(_) => {
                 defmt::error!("IMU init failed");
                 faults::set(faults::FaultFlags::HW_INIT_FAIL);
-                cx.local.imu_sender.try_send(Event::FaultDetected(faults::FaultFlags::HW_INIT_FAIL)).ok();
+                cx.local
+                    .imu_sender
+                    .try_send(Event::FaultDetected(faults::FaultFlags::HW_INIT_FAIL))
+                    .ok();
             }
         }
 
@@ -143,9 +163,15 @@ use stm32f4xx_hal::{
                 Err(_) => {
                     consecutive_failures = consecutive_failures.saturating_add(1);
                     if consecutive_failures >= MAX_IMU_FAILURES {
-                        defmt::warn!("IMU sensor dropout: {} consecutive failures", consecutive_failures);
+                        defmt::warn!(
+                            "IMU sensor dropout: {} consecutive failures",
+                            consecutive_failures
+                        );
                         faults::set(faults::FaultFlags::SENSOR_DROPOUT);
-                        cx.local.imu_sender.try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT)).ok();
+                        cx.local
+                            .imu_sender
+                            .try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT))
+                            .ok();
                     }
                 }
             }
@@ -159,8 +185,14 @@ use stm32f4xx_hal::{
         const R_PULLUP: f32 = 10_000.0;
         const VCC_MV: f32 = 3300.0;
 
+        const SAFE_READINGS_NEEDED: u8 = 5;
+        let mut safe_readings = 0;
+
         loop {
-            let raw = cx.local.adc.convert(cx.local.thermistor_pin, SampleTime::Cycles_480);
+            let raw = cx
+                .local
+                .adc
+                .convert(cx.local.thermistor_pin, SampleTime::Cycles_480);
             let mv = cx.local.adc.sample_to_millivolts(raw) as f32;
 
             let r_ntc = R_PULLUP * mv / (VCC_MV - mv);
@@ -169,18 +201,41 @@ use stm32f4xx_hal::{
             if !temp_c.is_finite() {
                 defmt::warn!("Thermistor sensor failure: invalid reading");
                 faults::set(faults::FaultFlags::SENSOR_DROPOUT);
-                cx.local.therm_sender.try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT)).ok();
+                cx.local
+                    .therm_sender
+                    .try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT))
+                    .ok();
             } else {
                 cx.shared.sensor_data.lock(|d| d.temp_c = temp_c);
 
                 if temp_c > thermistor::OVERHEAT_THRESHOLD_C {
-                    defmt::warn!("Overheat detected: {} C", temp_c);
-                    faults::set(faults::FaultFlags::OVERHEAT);
-                    cx.local.therm_sender.try_send(Event::FaultDetected(faults::FaultFlags::OVERHEAT)).ok();
+                    if !faults::is_set(FaultFlags::OVERHEAT) {
+                        defmt::warn!("Overheat detected: {} C", temp_c);
+                        faults::set(faults::FaultFlags::OVERHEAT);
+                        cx.local
+                            .therm_sender
+                            .try_send(Event::FaultDetected(faults::FaultFlags::OVERHEAT))
+                            .ok();
+                    }
+                    safe_readings = 0;
                 } else if temp_c < thermistor::UNDERTEMP_THRESHOLD_C {
-                    defmt::warn!("Under-temperature detected: {} C", temp_c);
-                    faults::set(faults::FaultFlags::UNDERTEMP);
-                    cx.local.therm_sender.try_send(Event::FaultDetected(faults::FaultFlags::UNDERTEMP)).ok();
+                    if !faults::is_set(FaultFlags::UNDERTEMP) {
+                        defmt::warn!("Under-temperature detected: {} C", temp_c);
+                        faults::set(faults::FaultFlags::UNDERTEMP);
+                        cx.local
+                            .therm_sender
+                            .try_send(Event::FaultDetected(faults::FaultFlags::UNDERTEMP))
+                            .ok();
+                    }
+                    safe_readings = 0;
+                } else if faults::is_any_set(
+                    faults::FaultFlags::OVERHEAT | faults::FaultFlags::UNDERTEMP,
+                ) {
+                    safe_readings += 1;
+                    if safe_readings >= SAFE_READINGS_NEEDED {
+                        faults::clear(faults::FaultFlags::OVERHEAT | faults::FaultFlags::UNDERTEMP);
+                        cx.local.therm_sender.try_send(Event::FaultCleared).ok();
+                    }
                 }
             }
 
@@ -213,16 +268,25 @@ use stm32f4xx_hal::{
         }
     }
 
-    #[task(priority = 1, shared = [led])]
+    #[task(priority = 1, local = [sm_recv], shared = [state])]
+    async fn run_state_machine(mut cx: run_state_machine::Context) {
+        loop {
+            if let Ok(event) = cx.local.sm_recv.recv().await {
+                cx.shared.state.lock(|s| *s = s.transition(event));
+            }
+        }
+    }
+
+    #[task(priority = 1, shared = [led, state])]
     async fn update_status_led(mut cx: update_status_led::Context) {
         loop {
-            if faults::any() {
-                // solid LED
-                cx.shared.led.lock(|l| l.set_high());
-            } else {
-                // blink
-                cx.shared.led.lock(|l| l.toggle());
-            }
+            let state = cx.shared.state.lock(|s| *s);
+
+            cx.shared.led.lock(|l| match state {
+                State::Nominal => l.toggle(),
+                State::SafeMode => l.set_high(),
+                State::Boot => l.set_low(),
+            });
 
             Mono::delay(STATUS_LED_MS.millis()).await;
         }

@@ -35,3 +35,11 @@ pub fn get() -> FaultFlags {
 pub fn any() -> bool {
     FLAGS.load(Ordering::Relaxed) != 0
 }
+
+pub fn is_set(flags: FaultFlags) -> bool {
+    get().contains(flags)
+}
+
+pub fn is_any_set(flags: FaultFlags) -> bool {
+    get().intersects(flags)
+}

@@ -6,13 +6,13 @@ use defmt_brtt as _;
 use panic_probe as _;
 use stm32f4xx_hal as _;
 
+pub mod event;
+pub mod faults;
 pub mod imu;
 pub mod sensor_data;
-pub mod thermistor;
-pub mod faults;
-pub mod telemetry;
 pub mod state;
-pub mod event;
+pub mod telemetry;
+pub mod thermistor;
 
 pub use sensor_data::SensorData;
 
