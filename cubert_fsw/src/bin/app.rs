@@ -15,12 +15,18 @@ mod app {
         adc::{Adc, config::{AdcConfig, SampleTime}},
         gpio::{Analog, Edge, Input, Output, PA1, PA5, PC13, PushPull},
         i2c::I2c,
-        pac::{ADC1, I2C1},
+        pac::{ADC1, I2C1, USART2},
         prelude::*,
-        rcc::Config,
+        rcc::Config, serial,
     };
 
     stm32_tim2_monotonic!(Mono, 1_000_000);
+
+    const IMU_POLL_MS: u64 = 10;
+    const THERMISTOR_POLL_MS: u64 = 500;
+    const SENSOR_LOG_MS: u64 = 100;
+    const TELEMETRY_TX_MS: u64 = 100;
+    const STATUS_LED_MS: u64 = 500;
 
     #[shared]
     struct Shared {
@@ -35,6 +41,7 @@ mod app {
         i2c1: I2c<I2C1>,
         adc: Adc<ADC1>,
         thermistor_pin: PA1<Analog>,
+        tx: serial::Tx<USART2>,
     }
 
     #[init]
@@ -67,16 +74,20 @@ mod app {
         let sda = gpiob.pb9.into_alternate::<4>().set_open_drain();
         let i2c1 = I2c::new(dp.I2C1, (scl, sda), 100.kHz(), &mut rcc);
 
+        let tx_pin = gpioa.pa2.into_alternate::<7>();
+        let tx = serial::Serial::tx(dp.USART2, tx_pin, 115200.bps(), &mut rcc).unwrap();
+
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
         log_sensor_data::spawn().ok();
         update_status_led::spawn().ok();
+        transmit_telemetry::spawn().ok();
 
         faults::set(faults::FaultFlags::OVERCURRENT);
 
         (
             Shared { led, sensor_data: SensorData::default() },
-            Local { syscfg, button, i2c1, adc, thermistor_pin },
+            Local { syscfg, button, i2c1, adc, thermistor_pin, tx },
         )
     }
 
@@ -102,7 +113,7 @@ mod app {
                 });
             }
 
-            Mono::delay(10u64.millis()).await;
+            Mono::delay(IMU_POLL_MS.millis()).await;
         }
     }
 
@@ -122,7 +133,7 @@ mod app {
                 d.temp_c = temp_c;
             });
 
-            Mono::delay(500u64.millis()).await;
+            Mono::delay(THERMISTOR_POLL_MS.millis()).await;
         }
     }
 
@@ -133,7 +144,32 @@ mod app {
                 defmt::info!("{}", d);
             });
 
-            Mono::delay(100u64.millis()).await;
+            Mono::delay(SENSOR_LOG_MS.millis()).await;
+        }
+    }
+
+    #[task(priority = 1, local = [tx], shared = [sensor_data])]
+    async fn transmit_telemetry(mut cx: transmit_telemetry::Context) {
+        use cubert::telemetry::TelemetryPacket;
+        use embedded_hal_nb::serial::Write as _;
+        use postcard::experimental::max_size::MaxSize;
+
+        loop {
+            let packet = cx.shared.sensor_data.lock(|d| TelemetryPacket {
+                accel: d.imu_data.sensor_data.accel,
+                mag: d.imu_data.sensor_data.mag,
+                gyro: d.imu_data.sensor_data.gyro,
+                temp_c: d.temp_c,
+            });
+
+            let mut buf = [0u8; TelemetryPacket::POSTCARD_MAX_SIZE + 2];
+            if let Ok(bytes) = postcard::to_slice_cobs(&packet, &mut buf) {
+                for &byte in bytes.iter() {
+                    nb::block!(cx.local.tx.write(byte)).ok();
+                }
+            }
+
+            Mono::delay(TELEMETRY_TX_MS.millis()).await;
         }
     }
 
@@ -147,7 +183,7 @@ mod app {
                 cx.shared.led.lock(|l| l.set_high());
             }
 
-            Mono::delay(500u64.millis()).await;
+            Mono::delay(STATUS_LED_MS.millis()).await;
         }
     }
 }

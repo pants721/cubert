@@ -10,6 +10,7 @@ pub mod imu;
 pub mod sensor_data;
 pub mod thermistor;
 pub mod faults;
+pub mod telemetry;
 
 pub use sensor_data::SensorData;
 
