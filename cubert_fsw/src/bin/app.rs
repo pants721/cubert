@@ -12,9 +12,13 @@ mod app {
     use cubert::{
         event::Event,
         faults::{self, FaultFlags},
+        imu,
         state::State,
+        telemetry::TelemetryPacket,
         thermistor, SensorData,
     };
+    use embedded_hal_nb::serial::Write as _;
+    use postcard::experimental::max_size::MaxSize;
     use rtic_monotonics::stm32::prelude::*;
     use rtic_sync::{
         channel::{Receiver, Sender},
@@ -31,6 +35,7 @@ mod app {
         prelude::*,
         rcc::Config,
         serial,
+        syscfg::SysCfg,
     };
 
     stm32_tim2_monotonic!(Mono, 1_000_000);
@@ -51,14 +56,12 @@ mod app {
 
     #[local]
     struct Local {
-        syscfg: stm32f4xx_hal::syscfg::SysCfg,
+        syscfg: SysCfg,
         button: PC13<Input>,
         i2c1: I2c<I2C1>,
         adc: Adc<ADC1>,
         thermistor_pin: PA1<Analog>,
         tx: serial::Tx<USART2>,
-
-        // Event channel stuff
         therm_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         imu_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         sm_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
@@ -97,7 +100,6 @@ mod app {
         let tx_pin = gpioa.pa2.into_alternate::<7>();
         let tx = serial::Serial::tx(dp.USART2, tx_pin, 115200.bps(), &mut rcc).unwrap();
 
-        // event channel stuff
         let (sender, receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
 
         read_imu::spawn().ok();
@@ -136,17 +138,17 @@ mod app {
 
     #[task(priority = 1, local = [i2c1, imu_sender], shared = [sensor_data])]
     async fn read_imu(mut cx: read_imu::Context) {
-        match cubert::imu::init(&mut cx.local.i2c1, &mut Mono).await {
+        match imu::init(&mut cx.local.i2c1, &mut Mono).await {
             Ok(_) => {
                 defmt::info!("IMU init ok");
                 cx.local.imu_sender.try_send(Event::ImuReady).ok();
             }
             Err(_) => {
                 defmt::error!("IMU init failed");
-                faults::set(faults::FaultFlags::HW_INIT_FAIL);
+                faults::set(FaultFlags::HW_INIT_FAIL);
                 cx.local
                     .imu_sender
-                    .try_send(Event::FaultDetected(faults::FaultFlags::HW_INIT_FAIL))
+                    .try_send(Event::FaultDetected(FaultFlags::HW_INIT_FAIL))
                     .ok();
             }
         }
@@ -155,12 +157,11 @@ mod app {
         const MAX_IMU_FAILURES: u8 = 5;
 
         loop {
-            match cubert::imu::read_sensor_data(&mut cx.local.i2c1).await {
+            match imu::read_sensor_data(&mut cx.local.i2c1).await {
                 Ok(data) => {
                     consecutive_failures = 0;
                     cx.shared.sensor_data.lock(|d| d.imu_data = data);
 
-                    // clear fault
                     if faults::is_set(FaultFlags::SENSOR_DROPOUT) {
                         faults::clear(FaultFlags::SENSOR_DROPOUT);
                         cx.local.imu_sender.try_send(Event::FaultCleared).ok();
@@ -173,10 +174,10 @@ mod app {
                             "IMU sensor dropout: {} consecutive failures",
                             consecutive_failures
                         );
-                        faults::set(faults::FaultFlags::SENSOR_DROPOUT);
+                        faults::set(FaultFlags::SENSOR_DROPOUT);
                         cx.local
                             .imu_sender
-                            .try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT))
+                            .try_send(Event::FaultDetected(FaultFlags::SENSOR_DROPOUT))
                             .ok();
                     }
                 }
@@ -190,9 +191,9 @@ mod app {
     async fn read_thermistor(mut cx: read_thermistor::Context) {
         const R_PULLUP: f32 = 10_000.0;
         const VCC_MV: f32 = 3300.0;
-
         const SAFE_READINGS_NEEDED: u8 = 5;
-        let mut safe_readings = 0;
+
+        let mut safe_readings: u8 = 0;
 
         loop {
             let raw = cx
@@ -202,14 +203,14 @@ mod app {
             let mv = cx.local.adc.sample_to_millivolts(raw) as f32;
 
             let r_ntc = R_PULLUP * mv / (VCC_MV - mv);
-            let temp_c = cubert::thermistor::resistance_to_temp_c(r_ntc);
+            let temp_c = thermistor::resistance_to_temp_c(r_ntc);
 
             if !temp_c.is_finite() {
                 defmt::warn!("Thermistor sensor failure: invalid reading");
-                faults::set(faults::FaultFlags::SENSOR_DROPOUT);
+                faults::set(FaultFlags::SENSOR_DROPOUT);
                 cx.local
                     .therm_sender
-                    .try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT))
+                    .try_send(Event::FaultDetected(FaultFlags::SENSOR_DROPOUT))
                     .ok();
             } else {
                 cx.shared.sensor_data.lock(|d| d.temp_c = temp_c);
@@ -217,30 +218,29 @@ mod app {
                 if temp_c > thermistor::OVERHEAT_THRESHOLD_C {
                     if !faults::is_set(FaultFlags::OVERHEAT) {
                         defmt::warn!("Overheat detected: {} C", temp_c);
-                        faults::set(faults::FaultFlags::OVERHEAT);
+                        faults::set(FaultFlags::OVERHEAT);
                         cx.local
                             .therm_sender
-                            .try_send(Event::FaultDetected(faults::FaultFlags::OVERHEAT))
+                            .try_send(Event::FaultDetected(FaultFlags::OVERHEAT))
                             .ok();
                     }
                     safe_readings = 0;
                 } else if temp_c < thermistor::UNDERTEMP_THRESHOLD_C {
                     if !faults::is_set(FaultFlags::UNDERTEMP) {
                         defmt::warn!("Under-temperature detected: {} C", temp_c);
-                        faults::set(faults::FaultFlags::UNDERTEMP);
+                        faults::set(FaultFlags::UNDERTEMP);
                         cx.local
                             .therm_sender
-                            .try_send(Event::FaultDetected(faults::FaultFlags::UNDERTEMP))
+                            .try_send(Event::FaultDetected(FaultFlags::UNDERTEMP))
                             .ok();
                     }
                     safe_readings = 0;
-                } else if faults::is_any_set(
-                    faults::FaultFlags::OVERHEAT | faults::FaultFlags::UNDERTEMP,
-                ) {
+                } else if faults::is_any_set(FaultFlags::OVERHEAT | FaultFlags::UNDERTEMP) {
                     safe_readings += 1;
                     if safe_readings >= SAFE_READINGS_NEEDED {
-                        faults::clear(faults::FaultFlags::OVERHEAT | faults::FaultFlags::UNDERTEMP);
+                        faults::clear(FaultFlags::OVERHEAT | FaultFlags::UNDERTEMP);
                         cx.local.therm_sender.try_send(Event::FaultCleared).ok();
+                        safe_readings = 0;
                     }
                 }
             }
@@ -251,10 +251,6 @@ mod app {
 
     #[task(priority = 1, local = [tx], shared = [sensor_data])]
     async fn transmit_telemetry(mut cx: transmit_telemetry::Context) {
-        use cubert::telemetry::TelemetryPacket;
-        use embedded_hal_nb::serial::Write as _;
-        use postcard::experimental::max_size::MaxSize;
-
         loop {
             let packet = cx.shared.sensor_data.lock(|d| TelemetryPacket {
                 accel: d.imu_data.sensor_data.accel,
