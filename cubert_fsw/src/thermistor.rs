@@ -1,5 +1,8 @@
 use micromath::F32Ext;
 
+pub const OVERHEAT_THRESHOLD_C: f32 = 35.0;
+pub const UNDERTEMP_THRESHOLD_C: f32 = -20.0;
+
 const KELVIN_OFFSET: f32 = 273.15;
 const REF_TEMP_K: f32 = 25.0 + KELVIN_OFFSET;
 const REF_RESISTANCE: f32 = 10_000.0;

@@ -9,7 +9,7 @@ use cubert as _;
     dispatchers = [USART1],
 )]
 mod app {
-    use cubert::{SensorData, faults};
+    use cubert::{SensorData, faults, thermistor};
     use rtic_monotonics::stm32::prelude::*;
     use stm32f4xx_hal::{
         adc::{Adc, config::{AdcConfig, SampleTime}},
@@ -81,7 +81,6 @@ mod app {
         update_status_led::spawn().ok();
         transmit_telemetry::spawn().ok();
 
-        faults::set(faults::FaultFlags::OVERCURRENT);
 
         (
             Shared { led, sensor_data: SensorData::default() },
@@ -101,14 +100,28 @@ mod app {
     async fn read_imu(mut cx: read_imu::Context) {
         match cubert::imu::init(&mut cx.local.i2c1, &mut Mono).await {
             Ok(_) => defmt::info!("IMU init ok"),
-            Err(_) => defmt::error!("IMU init failed"),
+            Err(_) => {
+                defmt::error!("IMU init failed");
+                faults::set(faults::FaultFlags::HW_INIT_FAIL);
+            }
         }
 
+        let mut consecutive_failures: u8 = 0;
+        const MAX_IMU_FAILURES: u8 = 5;
+
         loop {
-            if let Ok(data) = cubert::imu::read_sensor_data(&mut cx.local.i2c1).await {
-                cx.shared.sensor_data.lock(|d| {
-                    d.imu_data = data;
-                });
+            match cubert::imu::read_sensor_data(&mut cx.local.i2c1).await {
+                Ok(data) => {
+                    consecutive_failures = 0;
+                    cx.shared.sensor_data.lock(|d| d.imu_data = data);
+                }
+                Err(_) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    if consecutive_failures >= MAX_IMU_FAILURES {
+                        defmt::warn!("IMU sensor dropout: {} consecutive failures", consecutive_failures);
+                        faults::set(faults::FaultFlags::SENSOR_DROPOUT);
+                    }
+                }
             }
 
             Mono::delay(IMU_POLL_MS.millis()).await;
@@ -127,9 +140,20 @@ mod app {
             let r_ntc = R_PULLUP * mv / (VCC_MV - mv);
             let temp_c = cubert::thermistor::resistance_to_temp_c(r_ntc);
 
-            cx.shared.sensor_data.lock(|d| {
-                d.temp_c = temp_c;
-            });
+            if !temp_c.is_finite() {
+                defmt::warn!("Thermistor sensor failure: invalid reading");
+                faults::set(faults::FaultFlags::SENSOR_DROPOUT);
+            } else {
+                cx.shared.sensor_data.lock(|d| d.temp_c = temp_c);
+
+                if temp_c > thermistor::OVERHEAT_THRESHOLD_C {
+                    defmt::warn!("Overheat detected: {} C", temp_c);
+                    faults::set(faults::FaultFlags::OVERHEAT);
+                } else if temp_c < thermistor::UNDERTEMP_THRESHOLD_C {
+                    defmt::warn!("Under-temperature detected: {} C", temp_c);
+                    faults::set(faults::FaultFlags::UNDERTEMP);
+                }
+            }
 
             Mono::delay(THERMISTOR_POLL_MS.millis()).await;
         }
