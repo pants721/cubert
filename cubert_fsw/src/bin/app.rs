@@ -159,6 +159,12 @@ mod app {
                 Ok(data) => {
                     consecutive_failures = 0;
                     cx.shared.sensor_data.lock(|d| d.imu_data = data);
+
+                    // clear fault
+                    if faults::is_set(FaultFlags::SENSOR_DROPOUT) {
+                        faults::clear(FaultFlags::SENSOR_DROPOUT);
+                        cx.local.imu_sender.try_send(Event::FaultCleared).ok();
+                    }
                 }
                 Err(_) => {
                     consecutive_failures = consecutive_failures.saturating_add(1);
