@@ -19,6 +19,7 @@ rtic = { version = "2.0.0", features = [ "thumbv7-backend" ] }
 rtic-monotonics = { version = "2.1.0", features = ["stm32_tim2", "stm32f446re", "cortex-m-systick"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive"] }
 stm32f4xx-hal = { version = "0.23.0", features = ["stm32f446", "rtic2"] }
+rtic-sync = "1.5.0"
 
 # cargo build/run
 [profile.dev]

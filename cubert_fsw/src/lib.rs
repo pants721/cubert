@@ -11,6 +11,8 @@ pub mod sensor_data;
 pub mod thermistor;
 pub mod faults;
 pub mod telemetry;
+pub mod state;
+pub mod event;
 
 pub use sensor_data::SensorData;
 

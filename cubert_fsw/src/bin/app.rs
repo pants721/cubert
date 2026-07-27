@@ -9,9 +9,10 @@ use cubert as _;
     dispatchers = [USART1],
 )]
 mod app {
-    use cubert::{SensorData, faults, thermistor};
+    use cubert::{SensorData, event::Event, faults, thermistor};
     use rtic_monotonics::stm32::prelude::*;
-    use stm32f4xx_hal::{
+    use rtic_sync::{channel::{Receiver, Sender}, make_channel};
+use stm32f4xx_hal::{
         adc::{Adc, config::{AdcConfig, SampleTime}},
         gpio::{Analog, Edge, Input, Output, PA1, PA5, PC13, PushPull},
         i2c::I2c,
@@ -27,6 +28,8 @@ mod app {
     const TELEMETRY_TX_MS: u64 = 100;
     const STATUS_LED_MS: u64 = 500;
 
+    const EVENT_CHANNEL_SIZE: usize = 8;
+
     #[shared]
     struct Shared {
         led: PA5<Output<PushPull>>,
@@ -41,6 +44,11 @@ mod app {
         adc: Adc<ADC1>,
         thermistor_pin: PA1<Analog>,
         tx: serial::Tx<USART2>,
+
+        // Event channel stuff
+        therm_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
+        imu_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
+        sm_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
     }
 
     #[init]
@@ -76,6 +84,9 @@ mod app {
         let tx_pin = gpioa.pa2.into_alternate::<7>();
         let tx = serial::Serial::tx(dp.USART2, tx_pin, 115200.bps(), &mut rcc).unwrap();
 
+        // event channel stuff
+        let (sender, receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
+
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
         update_status_led::spawn().ok();
@@ -83,8 +94,21 @@ mod app {
 
 
         (
-            Shared { led, sensor_data: SensorData::default() },
-            Local { syscfg, button, i2c1, adc, thermistor_pin, tx },
+            Shared { 
+                led, 
+                sensor_data: SensorData::default(),
+            },
+            Local { 
+                syscfg, 
+                button, 
+                i2c1, 
+                adc, 
+                thermistor_pin, 
+                tx,
+                therm_sender: sender.clone(),
+                imu_sender: sender.clone(),
+                sm_recv: receiver,
+            },
         )
     }
 
@@ -96,13 +120,14 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [i2c1], shared = [sensor_data])]
+    #[task(priority = 1, local = [i2c1, imu_sender], shared = [sensor_data])]
     async fn read_imu(mut cx: read_imu::Context) {
         match cubert::imu::init(&mut cx.local.i2c1, &mut Mono).await {
             Ok(_) => defmt::info!("IMU init ok"),
             Err(_) => {
                 defmt::error!("IMU init failed");
                 faults::set(faults::FaultFlags::HW_INIT_FAIL);
+                cx.local.imu_sender.try_send(Event::FaultDetected(faults::FaultFlags::HW_INIT_FAIL)).ok();
             }
         }
 
@@ -120,6 +145,7 @@ mod app {
                     if consecutive_failures >= MAX_IMU_FAILURES {
                         defmt::warn!("IMU sensor dropout: {} consecutive failures", consecutive_failures);
                         faults::set(faults::FaultFlags::SENSOR_DROPOUT);
+                        cx.local.imu_sender.try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT)).ok();
                     }
                 }
             }
@@ -128,7 +154,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [adc, thermistor_pin], shared = [sensor_data])]
+    #[task(priority = 1, local = [adc, thermistor_pin, therm_sender], shared = [sensor_data])]
     async fn read_thermistor(mut cx: read_thermistor::Context) {
         const R_PULLUP: f32 = 10_000.0;
         const VCC_MV: f32 = 3300.0;
@@ -143,15 +169,18 @@ mod app {
             if !temp_c.is_finite() {
                 defmt::warn!("Thermistor sensor failure: invalid reading");
                 faults::set(faults::FaultFlags::SENSOR_DROPOUT);
+                cx.local.therm_sender.try_send(Event::FaultDetected(faults::FaultFlags::SENSOR_DROPOUT)).ok();
             } else {
                 cx.shared.sensor_data.lock(|d| d.temp_c = temp_c);
 
                 if temp_c > thermistor::OVERHEAT_THRESHOLD_C {
                     defmt::warn!("Overheat detected: {} C", temp_c);
                     faults::set(faults::FaultFlags::OVERHEAT);
+                    cx.local.therm_sender.try_send(Event::FaultDetected(faults::FaultFlags::OVERHEAT)).ok();
                 } else if temp_c < thermistor::UNDERTEMP_THRESHOLD_C {
                     defmt::warn!("Under-temperature detected: {} C", temp_c);
                     faults::set(faults::FaultFlags::UNDERTEMP);
+                    cx.local.therm_sender.try_send(Event::FaultDetected(faults::FaultFlags::UNDERTEMP)).ok();
                 }
             }
 
@@ -188,10 +217,11 @@ mod app {
     async fn update_status_led(mut cx: update_status_led::Context) {
         loop {
             if faults::any() {
-                // toggle LED
-                cx.shared.led.lock(|l| l.toggle());
-            } else {
+                // solid LED
                 cx.shared.led.lock(|l| l.set_high());
+            } else {
+                // blink
+                cx.shared.led.lock(|l| l.toggle());
             }
 
             Mono::delay(STATUS_LED_MS.millis()).await;
