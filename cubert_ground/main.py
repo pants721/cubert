@@ -8,7 +8,6 @@ import serial
 from dash import Dash, Input, Output, dcc, html
 import plotly.graph_objects as go
 
-# Adjust to your serial port. On WSL2 with usbipd: usually /dev/ttyACM0 or /dev/ttyUSB0.
 SERIAL_PORT = "/dev/ttyACM0"
 BAUD_RATE = 115_200
 HISTORY = 200
@@ -20,6 +19,21 @@ _accel: list[collections.deque[float]] = [collections.deque(maxlen=HISTORY) for 
 _mag: list[collections.deque[float]] = [collections.deque(maxlen=HISTORY) for _ in range(3)]
 _gyro: list[collections.deque[float]] = [collections.deque(maxlen=HISTORY) for _ in range(3)]
 _temp: collections.deque[float] = collections.deque(maxlen=HISTORY)
+_state: int = 0
+_fault_flags: int = 0
+_seq_num: int = 0
+
+# From states.csv
+_STATE_NAMES = {0: "Boot", 1: "Nominal", 2: "SafeMode"}
+_STATE_COLORS = {0: "#f0a500", 1: "#2ecc71", 2: "#e74c3c"}
+
+# From fault_flags.csv
+_FAULT_DEFS = [
+    (0, "OVERHEAT"),
+    (1, "UNDERTEMP"),
+    (2, "SENSOR_DROPOUT"),
+    (3, "HW_INIT_FAIL"),
+]
 
 
 def _cobs_decode(frame: bytes) -> bytes:
@@ -38,8 +52,8 @@ def _cobs_decode(frame: bytes) -> bytes:
     return bytes(out)
 
 
-def _read_i16(data: bytes, pos: int) -> tuple[int, int]:
-    """Decode a postcard zigzag-varint i16."""
+def _read_uvarint(data: bytes, pos: int) -> tuple[int, int]:
+    """Decode a postcard unsigned varint (u32)."""
     val = shift = 0
     while True:
         b = data[pos]
@@ -48,6 +62,12 @@ def _read_i16(data: bytes, pos: int) -> tuple[int, int]:
         shift += 7
         if not (b & 0x80):
             break
+    return val, pos
+
+
+def _read_i16(data: bytes, pos: int) -> tuple[int, int]:
+    """Decode a postcard zigzag-varint i16."""
+    val, pos = _read_uvarint(data, pos)
     return (val >> 1) ^ -(val & 1), pos
 
 
@@ -60,6 +80,10 @@ _GYRO_SCALE  = 1 / 16    # LSB → °/s
 def _parse(raw: bytes) -> dict | None:
     try:
         pos = 0
+        seq_num, pos = _read_uvarint(raw, pos)
+        state, pos = _read_uvarint(raw, pos)
+        fault_flags, pos = _read_uvarint(raw, pos)
+
         accel: list[float] = []
         mag: list[float] = []
         gyro: list[float] = []
@@ -68,12 +92,21 @@ def _parse(raw: bytes) -> dict | None:
                 v, pos = _read_i16(raw, pos)
                 group.append(v * scale)
         (temp_c,) = struct.unpack_from("<f", raw, pos)
-        return {"accel": accel, "mag": mag, "gyro": gyro, "temp_c": temp_c}
+        return {
+            "seq_num": seq_num,
+            "state": state,
+            "fault_flags": fault_flags,
+            "accel": accel,
+            "mag": mag,
+            "gyro": gyro,
+            "temp_c": temp_c,
+        }
     except Exception:
         return None
 
 
 def _serial_loop() -> None:
+    global _state, _fault_flags, _seq_num
     while True:
         try:
             with serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1) as ser:
@@ -97,6 +130,9 @@ def _serial_loop() -> None:
                                         _mag[i].append(pkt["mag"][i])
                                         _gyro[i].append(pkt["gyro"][i])
                                     _temp.append(pkt["temp_c"])
+                                    _state = pkt["state"]
+                                    _fault_flags = pkt["fault_flags"]
+                                    _seq_num = pkt["seq_num"]
                         buf.clear()
                     else:
                         buf.extend(b)
@@ -124,21 +160,30 @@ _GRAPH_LAYOUT = dict(
     margin={"l": 60, "r": 20, "t": 36, "b": 40},
 )
 
+_CARD_STYLE = {
+    "display": "inline-block",
+    "backgroundColor": _CARD_BG,
+    "border": f"1px solid {_BORDER}",
+    "borderRadius": "6px",
+    "padding": "14px 24px",
+    "marginRight": "12px",
+    "marginBottom": "20px",
+    "verticalAlign": "top",
+}
+
 app.layout = html.Div(
     style={"backgroundColor": _BG, "minHeight": "100vh", "padding": "24px", "fontFamily": "monospace"},
     children=[
         html.H2("CUBERT telemetry", style={"color": "#888", "fontWeight": "normal", "margin": "0 0 20px"}),
         dcc.Interval(id="tick", interval=100),
         html.Div(
-            id="temp-card",
-            style={
-                "display": "inline-block",
-                "backgroundColor": _CARD_BG,
-                "border": f"1px solid {_BORDER}",
-                "borderRadius": "6px",
-                "padding": "14px 24px",
-                "marginBottom": "20px",
-            },
+            style={"display": "flex", "flexWrap": "wrap", "alignItems": "flex-start"},
+            children=[
+                html.Div(id="state-card", style=_CARD_STYLE),
+                html.Div(id="fault-card", style=_CARD_STYLE),
+                html.Div(id="temp-card", style=_CARD_STYLE),
+                html.Div(id="seq-card", style=_CARD_STYLE),
+            ],
         ),
         dcc.Graph(id="accel-graph", style={"marginBottom": "16px"}),
         dcc.Graph(id="mag-graph", style={"marginBottom": "16px"}),
@@ -160,6 +205,9 @@ def _figure(ts: list, series: list[list], title: str, yaxis_title: str) -> go.Fi
     Output("mag-graph", "figure"),
     Output("gyro-graph", "figure"),
     Output("temp-card", "children"),
+    Output("state-card", "children"),
+    Output("fault-card", "children"),
+    Output("seq-card", "children"),
     Input("tick", "n_intervals"),
 )
 def _update(_: int) -> tuple:
@@ -169,8 +217,25 @@ def _update(_: int) -> tuple:
         mag = [list(d) for d in _mag]
         gyro = [list(d) for d in _gyro]
         temp = list(_temp)
+        state = _state
+        fault_flags = _fault_flags
+        seq_num = _seq_num
 
     temp_str = f"{temp[-1]:.1f} °C" if temp else "—"
+    state_name = _STATE_NAMES.get(state, f"?({state})")
+    state_color = _STATE_COLORS.get(state, "#888")
+
+    active_faults = [name for bit, name in _FAULT_DEFS if fault_flags & (1 << bit)]
+    if active_faults:
+        fault_children = [html.Div("faults", style={"color": "#555", "fontSize": "11px"})] + [
+            html.Div(name, style={"color": "#e74c3c", "fontSize": "14px", "marginTop": "2px"})
+            for name in active_faults
+        ]
+    else:
+        fault_children = [
+            html.Div("faults", style={"color": "#555", "fontSize": "11px"}),
+            html.Div("none", style={"color": "#2ecc71", "fontSize": "14px"}),
+        ]
 
     return (
         _figure(ts, accel, "Accelerometer", "m/s²"),
@@ -179,6 +244,15 @@ def _update(_: int) -> tuple:
         [
             html.Div("temp", style={"color": "#555", "fontSize": "11px"}),
             html.Div(temp_str, style={"color": "#f0a500", "fontSize": "30px"}),
+        ],
+        [
+            html.Div("state", style={"color": "#555", "fontSize": "11px"}),
+            html.Div(state_name, style={"color": state_color, "fontSize": "30px"}),
+        ],
+        fault_children,
+        [
+            html.Div("seq", style={"color": "#555", "fontSize": "11px"}),
+            html.Div(str(seq_num), style={"color": "#888", "fontSize": "30px"}),
         ],
     )
 
