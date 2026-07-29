@@ -13,7 +13,6 @@ BAUD_RATE = 115_200
 HISTORY = 200
 
 _lock = threading.Lock()
-_start = time.monotonic()
 _ts: collections.deque[float] = collections.deque(maxlen=HISTORY)
 _accel: list[collections.deque[float]] = [collections.deque(maxlen=HISTORY) for _ in range(3)]
 _mag: list[collections.deque[float]] = [collections.deque(maxlen=HISTORY) for _ in range(3)]
@@ -81,6 +80,7 @@ def _parse(raw: bytes) -> dict | None:
     try:
         pos = 0
         seq_num, pos = _read_uvarint(raw, pos)
+        timestamp_us, pos = _read_uvarint(raw, pos)
         state, pos = _read_uvarint(raw, pos)
         fault_flags, pos = _read_uvarint(raw, pos)
 
@@ -94,6 +94,7 @@ def _parse(raw: bytes) -> dict | None:
         (temp_c,) = struct.unpack_from("<f", raw, pos)
         return {
             "seq_num": seq_num,
+            "timestamp_us": timestamp_us,
             "state": state,
             "fault_flags": fault_flags,
             "accel": accel,
@@ -122,9 +123,8 @@ def _serial_loop() -> None:
                             except Exception:
                                 pkt = None
                             if pkt:
-                                t = time.monotonic() - _start
                                 with _lock:
-                                    _ts.append(t)
+                                    _ts.append(pkt["timestamp_us"] / 1_000_000)
                                     for i in range(3):
                                         _accel[i].append(pkt["accel"][i])
                                         _mag[i].append(pkt["mag"][i])
@@ -154,7 +154,7 @@ _GRAPH_LAYOUT = dict(
     paper_bgcolor=_CARD_BG,
     plot_bgcolor=_CARD_BG,
     font={"color": "#cccccc", "family": "monospace"},
-    xaxis={"gridcolor": _BORDER, "zerolinecolor": _BORDER, "title": "t (s)"},
+    xaxis={"gridcolor": _BORDER, "zerolinecolor": _BORDER, "title": "t since boot (s)"},
     yaxis={"gridcolor": _BORDER, "zerolinecolor": _BORDER},
     legend={"bgcolor": _CARD_BG, "bordercolor": _BORDER},
     margin={"l": 60, "r": 20, "t": 36, "b": 40},

@@ -283,6 +283,7 @@ mod app {
             });
             let packet = TelemetryPacket {
                 seq_num,
+                timestamp_us: Mono::now().ticks(),
                 state: state_val,
                 fault_flags: faults::get().bits(),
                 accel,

@@ -6,6 +6,7 @@ use crate::{state::State, vec3::Vec3};
 #[derive(Serialize, Deserialize, Debug, PartialEq, MaxSize)]
 pub struct TelemetryPacket {
     pub seq_num: u32,
+    pub timestamp_us: u64,
 
     pub state: State,
     pub fault_flags: u32,
