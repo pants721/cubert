@@ -36,6 +36,7 @@ mod app {
 
     const IMU_POLL_MS: u64 = 10;
     const SAFE_IMU_POLL_MS: u64 = 1000;
+    const IMU_INIT_RETRY_MS: u64 = 500;
     const THERMISTOR_POLL_MS: u64 = 500;
     const SAFE_THERMISTOR_POLL_MS: u64 = 500;
     const TELEMETRY_TX_MS: u64 = 100;
@@ -71,7 +72,7 @@ mod app {
 
     #[init]
     fn init(cx: init::Context) -> (Shared, Local) {
-        defmt::info!("init");
+        defmt::info!("Initializing");
 
         let dp = cx.device;
         let mut rcc = dp.RCC.freeze(Config::hsi().sysclk(48.MHz()));
@@ -110,9 +111,9 @@ mod app {
 
         let (sender, receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
 
+        update_status_led::spawn().ok();
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
-        update_status_led::spawn().ok();
         transmit_telemetry::spawn().ok();
         run_state_machine::spawn().ok();
 
@@ -140,7 +141,6 @@ mod app {
 
     #[idle(local = [iwdg])]
     fn idle(cx: idle::Context) -> ! {
-        defmt::info!("idle");
         loop {
             cx.local.iwdg.feed();
         }
@@ -148,18 +148,19 @@ mod app {
 
     #[task(priority = 1, local = [i2c1, imu_sender], shared = [state, imu_data])]
     async fn read_imu(mut cx: read_imu::Context) {
-        match imu::init(&mut cx.local.i2c1, &mut Mono).await {
-            Ok(_) => {
-                defmt::info!("IMU init ok");
-                cx.local.imu_sender.try_send(Event::ImuReady).ok();
-            }
-            Err(_) => {
-                defmt::error!("IMU init failed");
-                faults::set(FaultFlags::HW_INIT_FAIL);
-                cx.local
-                    .imu_sender
-                    .try_send(Event::FaultDetected(FaultFlags::HW_INIT_FAIL))
-                    .ok();
+        loop {
+            match imu::init(&mut cx.local.i2c1, &mut Mono).await {
+                Ok(_) => {
+                    defmt::info!("IMU init ok");
+                    faults::clear(FaultFlags::IMU_INIT_FAIL);
+                    cx.local.imu_sender.try_send(Event::ImuReady).ok();
+                    break;
+                }
+                Err(_) => {
+                    defmt::warn!("IMU init failed, retrying");
+                    faults::set(FaultFlags::IMU_INIT_FAIL);
+                    Mono::delay(IMU_INIT_RETRY_MS.millis()).await;
+                }
             }
         }
 
@@ -170,17 +171,22 @@ mod app {
             match imu::read_sensor_data(&mut cx.local.i2c1).await {
                 Ok(data) => {
                     consecutive_failures = 0;
-                    cx.shared.imu_data.lock(|d| *d = data);
 
                     if faults::is_set(FaultFlags::IMU_DROPOUT) {
                         defmt::info!("IMU reconnected, reinitializing");
+                        cx.shared.imu_data.lock(|d| *d = ImuData::default());
                         match imu::init(&mut cx.local.i2c1, &mut Mono).await {
                             Ok(_) => {
+                                if let Ok(fresh) = imu::read_sensor_data(&mut cx.local.i2c1).await {
+                                    cx.shared.imu_data.lock(|d| *d = fresh);
+                                }
                                 faults::clear(FaultFlags::IMU_DROPOUT);
                                 cx.local.imu_sender.try_send(Event::FaultCleared).ok();
                             }
                             Err(_) => defmt::warn!("IMU reinit failed"),
                         }
+                    } else {
+                        cx.shared.imu_data.lock(|d| *d = data);
                     }
                 }
                 Err(_) => {

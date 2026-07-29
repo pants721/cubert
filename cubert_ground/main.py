@@ -36,7 +36,7 @@ _FAULT_DEFS = [
     (0, "OVERHEAT"),
     (1, "UNDERTEMP"),
     (2, "IMU_DROPOUT"),
-    (3, "HW_INIT_FAIL"),
+    (3, "IMU_INIT_FAIL"),
     (4, "THERMISTOR_DROPOUT"),
 ]
 

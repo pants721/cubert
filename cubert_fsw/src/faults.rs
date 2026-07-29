@@ -10,7 +10,7 @@ bitflags! {
         const OVERHEAT = 1 << 0;
         const UNDERTEMP = 1 << 1;
         const IMU_DROPOUT = 1 << 2;
-        const HW_INIT_FAIL = 1 << 3;
+        const IMU_INIT_FAIL = 1 << 3;
         const THERMISTOR_DROPOUT = 1 << 4;
     }
 }
