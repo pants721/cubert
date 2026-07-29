@@ -21,16 +21,15 @@ mod app {
     };
     use stm32f4xx_hal::{
         adc::{
-            config::{AdcConfig, SampleTime},
-            Adc,
+            Adc, config::{AdcConfig, SampleTime}
         },
-        gpio::{Analog, Edge, Input, Output, PushPull, PA1, PA5, PC13},
+        gpio::{Analog, Edge, Input, Output, PA1, PA5, PC13, PushPull},
         i2c::I2c,
         pac::{ADC1, I2C1, USART2},
         prelude::*,
         rcc::Config,
         serial,
-        syscfg::SysCfg,
+        syscfg::SysCfg, watchdog::IndependentWatchdog,
     };
 
     stm32_tim2_monotonic!(Mono, 1_000_000);
@@ -41,6 +40,8 @@ mod app {
     const TELEMETRY_TX_MS: u64 = 100;
     const SAFE_TELEMETRY_TX_MS: u64 = 1000;
     const STATUS_LED_MS: u64 = 500;
+
+    const IWDG_TIMEOUT_S: u32 = 5;
 
     const EVENT_CHANNEL_SIZE: usize = 8;
 
@@ -62,6 +63,8 @@ mod app {
         therm_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         imu_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         sm_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
+
+        iwdg: IndependentWatchdog,
     }
 
     #[init]
@@ -99,6 +102,10 @@ mod app {
 
         let (sender, receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
 
+        // Initialize watchdog
+        let mut iwdg = IndependentWatchdog::new(dp.IWDG);
+        iwdg.start(IWDG_TIMEOUT_S.secs());
+
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
         update_status_led::spawn().ok();
@@ -121,15 +128,16 @@ mod app {
                 therm_sender: sender.clone(),
                 imu_sender: sender.clone(),
                 sm_recv: receiver,
+                iwdg,
             },
         )
     }
 
-    #[idle]
-    fn idle(_: idle::Context) -> ! {
+    #[idle(local = [iwdg])]
+    fn idle(cx: idle::Context) -> ! {
         defmt::info!("idle");
         loop {
-            continue;
+            cx.local.iwdg.feed();
         }
     }
 
