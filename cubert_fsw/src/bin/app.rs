@@ -1,7 +1,7 @@
 #![no_main]
 #![no_std]
 
-use cubert as _;
+use cubert_fsw as _;
 
 #[rtic::app(
     device = stm32f4xx_hal::pac,
@@ -9,7 +9,7 @@ use cubert as _;
     dispatchers = [USART1],
 )]
 mod app {
-    use cubert::{
+    use cubert_fsw::{
         SensorData, event::Event, faults::{self, FaultFlags}, imu, state::State, telemetry::TelemetryPacket, thermistor
     };
     use embedded_hal_nb::serial::Write as _;
