@@ -1,0 +1,5 @@
+name,bit,mask_hex,mask_dec,description
+OVERHEAT,0,0x00000001,1,Temperature exceeded OVERHEAT_THRESHOLD_C
+UNDERTEMP,1,0x00000002,2,Temperature below UNDERTEMP_THRESHOLD_C
+SENSOR_DROPOUT,2,0x00000004,4,A sensor has failed or is producing invalid readings
+HW_INIT_FAIL,3,0x00000008,8,Hardware peripheral failed to initialize at boot

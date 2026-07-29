@@ -1,0 +1,4 @@
+name,value,description
+Boot,0,Initial state on power-on or reset. Waiting for hardware initialization to complete.
+Nominal,1,All systems operating normally.
+SafeMode,2,One or more faults detected. Reduced operation until faults are cleared.
