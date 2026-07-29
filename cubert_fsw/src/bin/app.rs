@@ -76,7 +76,6 @@ mod app {
         let dp = cx.device;
         let mut rcc = dp.RCC.freeze(Config::hsi().sysclk(48.MHz()));
 
-        // Initialize watchdog
         let mut iwdg = IndependentWatchdog::new(dp.IWDG);
         iwdg.start(IWDG_TIMEOUT_S.secs());
 
@@ -99,8 +98,11 @@ mod app {
         let adc = Adc::new(dp.ADC1, true, AdcConfig::default(), &mut rcc);
         let thermistor_pin = gpioa.pa1.into_analog();
 
-        let scl = gpiob.pb8.into_alternate::<4>().set_open_drain();
-        let sda = gpiob.pb9.into_alternate::<4>().set_open_drain();
+        let mut scl = gpiob.pb8.into_open_drain_output();
+        let mut sda = gpiob.pb9.into_open_drain_output();
+        imu::recover_bus(&mut scl, &mut sda);
+        let scl = scl.into_alternate::<4>().set_open_drain();
+        let sda = sda.into_alternate::<4>().set_open_drain();
         let i2c1 = I2c::new(dp.I2C1, (scl, sda), 100.kHz(), &mut rcc);
 
         let tx_pin = gpioa.pa2.into_alternate::<7>();
@@ -170,9 +172,15 @@ mod app {
                     consecutive_failures = 0;
                     cx.shared.imu_data.lock(|d| *d = data);
 
-                    if faults::is_set(FaultFlags::SENSOR_DROPOUT) {
-                        faults::clear(FaultFlags::SENSOR_DROPOUT);
-                        cx.local.imu_sender.try_send(Event::FaultCleared).ok();
+                    if faults::is_set(FaultFlags::IMU_DROPOUT) {
+                        defmt::info!("IMU reconnected, reinitializing");
+                        match imu::init(&mut cx.local.i2c1, &mut Mono).await {
+                            Ok(_) => {
+                                faults::clear(FaultFlags::IMU_DROPOUT);
+                                cx.local.imu_sender.try_send(Event::FaultCleared).ok();
+                            }
+                            Err(_) => defmt::warn!("IMU reinit failed"),
+                        }
                     }
                 }
                 Err(_) => {
@@ -182,10 +190,10 @@ mod app {
                             "IMU sensor dropout: {} consecutive failures",
                             consecutive_failures
                         );
-                        faults::set(FaultFlags::SENSOR_DROPOUT);
+                        faults::set(FaultFlags::IMU_DROPOUT);
                         cx.local
                             .imu_sender
-                            .try_send(Event::FaultDetected(FaultFlags::SENSOR_DROPOUT))
+                            .try_send(Event::FaultDetected(FaultFlags::IMU_DROPOUT))
                             .ok();
                     }
                 }
@@ -219,10 +227,10 @@ mod app {
 
             if !temp_c.is_finite() {
                 defmt::warn!("Thermistor sensor failure: invalid reading");
-                faults::set(FaultFlags::SENSOR_DROPOUT);
+                faults::set(FaultFlags::THERMISTOR_DROPOUT);
                 cx.local
                     .therm_sender
-                    .try_send(Event::FaultDetected(FaultFlags::SENSOR_DROPOUT))
+                    .try_send(Event::FaultDetected(FaultFlags::THERMISTOR_DROPOUT))
                     .ok();
             } else {
                 cx.shared.temp_c.lock(|t| *t = temp_c);
@@ -271,8 +279,8 @@ mod app {
         let mut seq_num = 0;
 
         loop {
-            let (accel, mag, gyro) = cx.shared.imu_data.lock(|d| {
-                (d.sensor_data.accel, d.sensor_data.mag, d.sensor_data.gyro)
+            let (accel, mag, gyro, attitude_quat) = cx.shared.imu_data.lock(|d| {
+                (d.sensor_data.accel, d.sensor_data.mag, d.sensor_data.gyro, d.sensor_data.attitude_quat)
             });
             let temp = cx.shared.temp_c.lock(|t| *t);
             let (state_val, delay_ms) = cx.shared.state.lock(|s| {
@@ -289,6 +297,7 @@ mod app {
                 accel,
                 mag,
                 gyro,
+                attitude_quat,
                 temp_c: temp,
             };
 

@@ -1,4 +1,4 @@
-use embedded_hal::i2c::I2c;
+use embedded_hal::{digital::{InputPin, OutputPin}, i2c::I2c};
 use rtic_monotonics::rtic_time::embedded_hal_async::delay::DelayNs;
 
 use crate::vec::{Vec3, Vec4};
@@ -6,6 +6,7 @@ use crate::vec::{Vec3, Vec4};
 const ADDR: u8 = 0x28;
 
 const REG_OPR_MODE: u8 = 0x3D;
+const REG_SYS_TRIGGER: u8 = 0x3F;
 const REG_SENSOR_START: u8 = 0x08;
 const REG_HK_START: u8 = 0x34;
 
@@ -13,8 +14,14 @@ const MODE_CONFIG: u8 = 0x00;
 const MODE_NDOF: u8 = 0x0C;
 const MODE_AMG: u8 = 0x07;
 
+const RST_SYS: u8 = 0x20;
+
 const T_CONFIG_MS: u32 = 10;
 const T_OPMODE_MS: u32 = 25;
+const T_RESET_MS: u32 = 700; // BNO055 needs ~650ms after RST_SYS before I2C is ready
+
+// At 48 MHz, 240 cycles ≈ 5 µs — half-period for 100 kHz I2C
+const BUS_RECOVERY_HALF_PERIOD_CYCLES: u32 = 240;
 
 const ACCEL_OFFSET: usize = 0;
 const MAG_OFFSET: usize = 6;
@@ -87,6 +94,40 @@ pub struct ImuData {
     pub hk_data: ImuHKData,
 }
 
+/// Clocks out any stuck I2C transaction on the bus.
+/// Call this with the SCL/SDA pins as open-drain GPIO BEFORE handing them
+/// to the I2C peripheral. If SDA is held low by a sensor frozen mid-byte,
+/// this pulses SCL up to 9 times to finish the byte, then issues a STOP.
+pub fn recover_bus<SCL, SDA>(scl: &mut SCL, sda: &mut SDA)
+where
+    SCL: OutputPin,
+    SDA: OutputPin + InputPin,
+{
+    let delay = || cortex_m::asm::delay(BUS_RECOVERY_HALF_PERIOD_CYCLES);
+
+    let _ = scl.set_high();
+    let _ = sda.set_high();
+    delay();
+
+    for _ in 0..9 {
+        let _ = scl.set_low();
+        delay();
+        let _ = scl.set_high();
+        delay();
+        if sda.is_high().unwrap_or(false) {
+            break;
+        }
+    }
+
+    // STOP condition: SDA low → high while SCL high
+    let _ = sda.set_low();
+    delay();
+    let _ = scl.set_high();
+    delay();
+    let _ = sda.set_high();
+    delay();
+}
+
 async fn write_mode<I: I2c, D: DelayNs>(
     i2c: &mut I,
     delay: &mut D,
@@ -118,8 +159,11 @@ pub async fn set_amg_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Res
 }
 
 pub async fn init<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), Error<I::Error>> {
+    // Switch to config mode first so RST_SYS is accepted
     set_config_mode(i2c, delay).await?;
-    // set_amg_mode(i2c, delay).await?;
+    i2c.write(ADDR, &[REG_SYS_TRIGGER, RST_SYS])?;
+    delay.delay_ms(T_RESET_MS).await;
+    set_config_mode(i2c, delay).await?;
     set_ndof_mode(i2c, delay).await?;
     Ok(())
 }

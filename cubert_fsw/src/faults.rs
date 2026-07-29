@@ -9,8 +9,9 @@ bitflags! {
     pub struct FaultFlags: u32 {
         const OVERHEAT = 1 << 0;
         const UNDERTEMP = 1 << 1;
-        const SENSOR_DROPOUT = 1 << 2;
+        const IMU_DROPOUT = 1 << 2;
         const HW_INIT_FAIL = 1 << 3;
+        const THERMISTOR_DROPOUT = 1 << 4;
     }
 }
 
