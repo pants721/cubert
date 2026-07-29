@@ -74,6 +74,10 @@ mod app {
         let dp = cx.device;
         let mut rcc = dp.RCC.freeze(Config::hsi().sysclk(48.MHz()));
 
+        // Initialize watchdog
+        let mut iwdg = IndependentWatchdog::new(dp.IWDG);
+        iwdg.start(IWDG_TIMEOUT_S.secs());
+
         Mono::start(48_000_000);
 
         let gpioa = dp.GPIOA.split(&mut rcc);
@@ -101,10 +105,6 @@ mod app {
         let tx = serial::Serial::tx(dp.USART2, tx_pin, 115200.bps(), &mut rcc).unwrap();
 
         let (sender, receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
-
-        // Initialize watchdog
-        let mut iwdg = IndependentWatchdog::new(dp.IWDG);
-        iwdg.start(IWDG_TIMEOUT_S.secs());
 
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
