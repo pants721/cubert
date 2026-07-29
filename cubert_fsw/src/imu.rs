@@ -1,6 +1,8 @@
 use embedded_hal::i2c::I2c;
 use rtic_monotonics::rtic_time::embedded_hal_async::delay::DelayNs;
 
+use crate::vec3::Vec3;
+
 const ADDR: u8 = 0x28;
 
 const REG_OPR_MODE: u8 = 0x3D;
@@ -26,20 +28,21 @@ impl<E> From<E> for Error<E> {
     }
 }
 
+/// Parses a buffer into a Vec3 in xyz order
 #[inline]
-fn parse_vec3(buf: &[u8]) -> [i16; 3] {
-    [
+fn parse_vec3(buf: &[u8]) -> Vec3<i16> {
+    Vec3::new(
         i16::from_le_bytes([buf[0], buf[1]]),
         i16::from_le_bytes([buf[2], buf[3]]),
         i16::from_le_bytes([buf[4], buf[5]]),
-    ]
+    )
 }
 
 #[derive(Debug, Default, defmt::Format)]
 pub struct ImuSensorData {
-    pub accel: [i16; 3],
-    pub mag: [i16; 3],
-    pub gyro: [i16; 3],
+    pub accel: Vec3<i16>,
+    pub mag: Vec3<i16>,
+    pub gyro: Vec3<i16>,
 }
 
 impl ImuSensorData {

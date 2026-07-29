@@ -1,7 +1,7 @@
 use postcard::experimental::max_size::MaxSize;
 use serde::{Deserialize, Serialize};
 
-use crate::state::State;
+use crate::{state::State, vec3::Vec3};
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, MaxSize)]
 pub struct TelemetryPacket {
@@ -11,8 +11,8 @@ pub struct TelemetryPacket {
     pub fault_flags: u32,
 
     // Sensor data
-    pub accel: [i16; 3],
-    pub mag: [i16; 3],
-    pub gyro: [i16; 3],
+    pub accel: Vec3<i16>,
+    pub mag: Vec3<i16>,
+    pub gyro: Vec3<i16>,
     pub temp_c: f32,
 }
