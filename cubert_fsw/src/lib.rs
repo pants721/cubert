@@ -9,12 +9,9 @@ use stm32f4xx_hal as _;
 pub mod event;
 pub mod faults;
 pub mod imu;
-pub mod sensor_data;
 pub mod state;
 pub mod telemetry;
 pub mod thermistor;
-
-pub use sensor_data::SensorData;
 
 #[defmt::panic_handler]
 fn panic() -> ! {

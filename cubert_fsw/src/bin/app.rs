@@ -10,7 +10,7 @@ use cubert_fsw as _;
 )]
 mod app {
     use cubert_fsw::{
-        SensorData, event::Event, faults::{self, FaultFlags}, imu, state::State, telemetry::TelemetryPacket, thermistor
+        event::Event, faults::{self, FaultFlags}, imu::{self, ImuData}, state::State, telemetry::TelemetryPacket, thermistor
     };
     use embedded_hal_nb::serial::Write as _;
     use postcard::experimental::max_size::MaxSize;
@@ -49,7 +49,8 @@ mod app {
     #[shared]
     struct Shared {
         led: PA5<Output<PushPull>>,
-        sensor_data: SensorData,
+        imu_data: ImuData,
+        temp_c: f32,
         state: State,
     }
 
@@ -116,7 +117,8 @@ mod app {
         (
             Shared {
                 led,
-                sensor_data: SensorData::default(),
+                imu_data: ImuData::default(),
+                temp_c: 0.0,
                 state: State::Boot,
             },
             Local {
@@ -142,7 +144,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [i2c1, imu_sender], shared = [state, sensor_data])]
+    #[task(priority = 1, local = [i2c1, imu_sender], shared = [state, imu_data])]
     async fn read_imu(mut cx: read_imu::Context) {
         match imu::init(&mut cx.local.i2c1, &mut Mono).await {
             Ok(_) => {
@@ -166,7 +168,7 @@ mod app {
             match imu::read_sensor_data(&mut cx.local.i2c1).await {
                 Ok(data) => {
                     consecutive_failures = 0;
-                    cx.shared.sensor_data.lock(|d| d.imu_data = data);
+                    cx.shared.imu_data.lock(|d| *d = data);
 
                     if faults::is_set(FaultFlags::SENSOR_DROPOUT) {
                         faults::clear(FaultFlags::SENSOR_DROPOUT);
@@ -197,7 +199,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [adc, thermistor_pin, therm_sender], shared = [sensor_data, state])]
+    #[task(priority = 1, local = [adc, thermistor_pin, therm_sender], shared = [temp_c, state])]
     async fn read_thermistor(mut cx: read_thermistor::Context) {
         const R_PULLUP: f32 = 10_000.0;
         const VCC_MV: f32 = 3300.0;
@@ -223,7 +225,7 @@ mod app {
                     .try_send(Event::FaultDetected(FaultFlags::SENSOR_DROPOUT))
                     .ok();
             } else {
-                cx.shared.sensor_data.lock(|d| d.temp_c = temp_c);
+                cx.shared.temp_c.lock(|t| *t = temp_c);
 
                 if temp_c > thermistor::OVERHEAT_THRESHOLD_C {
                     if !faults::is_set(FaultFlags::OVERHEAT) {
@@ -264,20 +266,30 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [tx], shared = [sensor_data, state])]
+    #[task(priority = 1, local = [tx], shared = [imu_data, temp_c, state])]
     async fn transmit_telemetry(mut cx: transmit_telemetry::Context) {
         let mut seq_num = 0;
 
         loop {
-            let packet = cx.shared.sensor_data.lock(|d| TelemetryPacket {
-                seq_num, 
-                state: cx.shared.state.lock(|s| *s),
-                fault_flags: faults::get().bits(),
-                accel: d.imu_data.sensor_data.accel,
-                mag: d.imu_data.sensor_data.mag,
-                gyro: d.imu_data.sensor_data.gyro,
-                temp_c: d.temp_c,
+            let (accel, mag, gyro) = cx.shared.imu_data.lock(|d| {
+                (d.sensor_data.accel, d.sensor_data.mag, d.sensor_data.gyro)
             });
+            let temp = cx.shared.temp_c.lock(|t| *t);
+            let (state_val, delay_ms) = cx.shared.state.lock(|s| {
+                (*s, match s {
+                    State::SafeMode => SAFE_TELEMETRY_TX_MS,
+                    _ => TELEMETRY_TX_MS,
+                })
+            });
+            let packet = TelemetryPacket {
+                seq_num,
+                state: state_val,
+                fault_flags: faults::get().bits(),
+                accel,
+                mag,
+                gyro,
+                temp_c: temp,
+            };
 
             let mut buf = [0u8; TelemetryPacket::POSTCARD_MAX_SIZE + 2];
             if let Ok(bytes) = postcard::to_slice_cobs(&packet, &mut buf) {
@@ -287,11 +299,6 @@ mod app {
             }
 
             seq_num += 1;
-
-            let delay_ms = cx.shared.state.lock(|s| match s {
-                State::SafeMode => SAFE_TELEMETRY_TX_MS,
-                _ => TELEMETRY_TX_MS,
-            });
 
             Mono::delay(delay_ms.millis()).await;
         }
