@@ -1,0 +1,10 @@
+[project]
+name = "cubert-dash"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "dash>=4.4.1",
+    "pyserial>=3.5",
+]
