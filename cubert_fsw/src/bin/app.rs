@@ -37,6 +37,7 @@ mod app {
     const IMU_POLL_MS: u64 = 10;
     const SAFE_IMU_POLL_MS: u64 = 1000;
     const THERMISTOR_POLL_MS: u64 = 500;
+    const SAFE_THERMISTOR_POLL_MS: u64 = 500;
     const TELEMETRY_TX_MS: u64 = 100;
     const SAFE_TELEMETRY_TX_MS: u64 = 1000;
     const STATUS_LED_MS: u64 = 500;
@@ -196,7 +197,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [adc, thermistor_pin, therm_sender], shared = [sensor_data])]
+    #[task(priority = 1, local = [adc, thermistor_pin, therm_sender], shared = [sensor_data, state])]
     async fn read_thermistor(mut cx: read_thermistor::Context) {
         const R_PULLUP: f32 = 10_000.0;
         const VCC_MV: f32 = 3300.0;
@@ -254,7 +255,12 @@ mod app {
                 }
             }
 
-            Mono::delay(THERMISTOR_POLL_MS.millis()).await;
+            let delay_ms = cx.shared.state.lock(|s| match s {
+                State::SafeMode => SAFE_THERMISTOR_POLL_MS,
+                _ => THERMISTOR_POLL_MS,
+            });
+
+            Mono::delay(delay_ms.millis()).await;
         }
     }
 
