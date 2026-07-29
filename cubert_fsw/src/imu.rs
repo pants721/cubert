@@ -1,7 +1,7 @@
 use embedded_hal::i2c::I2c;
 use rtic_monotonics::rtic_time::embedded_hal_async::delay::DelayNs;
 
-use crate::vec3::Vec3;
+use crate::vec::{Vec3, Vec4};
 
 const ADDR: u8 = 0x28;
 
@@ -15,6 +15,11 @@ const MODE_AMG: u8 = 0x07;
 
 const T_CONFIG_MS: u32 = 10;
 const T_OPMODE_MS: u32 = 25;
+
+const ACCEL_OFFSET: usize = 0;
+const MAG_OFFSET: usize = 6;
+const GYRO_OFFSET: usize = 12;
+const QUAT_OFFSET: usize = 24;
 
 #[derive(Debug, defmt::Format)]
 pub enum Error<E> {
@@ -38,15 +43,27 @@ fn parse_vec3(buf: &[u8]) -> Vec3<i16> {
     )
 }
 
+/// Parses a buffer into a Vec4 in wxyz order
+#[inline]
+fn parse_vec4(buf: &[u8]) -> Vec4<i16> {
+    Vec4::new(
+        i16::from_le_bytes([buf[0], buf[1]]),
+        i16::from_le_bytes([buf[2], buf[3]]),
+        i16::from_le_bytes([buf[4], buf[5]]),
+        i16::from_le_bytes([buf[6], buf[7]]),
+    )
+}
+
 #[derive(Debug, Default, defmt::Format)]
 pub struct ImuSensorData {
     pub accel: Vec3<i16>,
     pub mag: Vec3<i16>,
     pub gyro: Vec3<i16>,
+    pub attitude_quat: Vec4<i16>
 }
 
 impl ImuSensorData {
-    const DATA_LEN: usize = 18;
+    const DATA_LEN: usize = 32;
 }
 
 #[derive(Debug, Default, defmt::Format)]
@@ -102,7 +119,8 @@ pub async fn set_amg_mode<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Res
 
 pub async fn init<I: I2c, D: DelayNs>(i2c: &mut I, delay: &mut D) -> Result<(), Error<I::Error>> {
     set_config_mode(i2c, delay).await?;
-    set_amg_mode(i2c, delay).await?;
+    // set_amg_mode(i2c, delay).await?;
+    set_ndof_mode(i2c, delay).await?;
     Ok(())
 }
 
@@ -111,9 +129,10 @@ pub async fn read_sensor_data<I: I2c>(i2c: &mut I) -> Result<ImuData, I::Error> 
     i2c.write_read(ADDR, &[REG_SENSOR_START], &mut sensor_buf)?;
 
     let sensor_data = ImuSensorData {
-        accel: parse_vec3(&sensor_buf[0..6]),
-        mag: parse_vec3(&sensor_buf[6..12]),
-        gyro: parse_vec3(&sensor_buf[12..18]),
+        accel: parse_vec3(&sensor_buf[ACCEL_OFFSET..ACCEL_OFFSET + 6]),
+        mag: parse_vec3(&sensor_buf[MAG_OFFSET..MAG_OFFSET + 6]),
+        gyro: parse_vec3(&sensor_buf[GYRO_OFFSET..GYRO_OFFSET + 6]),
+        attitude_quat: parse_vec4(&sensor_buf[QUAT_OFFSET..QUAT_OFFSET + 8]),
     };
 
     let mut hk_buf = [0u8; ImuHKData::DATA_LEN];

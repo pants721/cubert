@@ -1,7 +1,7 @@
 use postcard::experimental::max_size::MaxSize;
 use serde::{Deserialize, Serialize};
 
-use crate::{state::State, vec3::Vec3};
+use crate::{state::State, vec::Vec3};
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, MaxSize)]
 pub struct TelemetryPacket {

@@ -12,7 +12,7 @@ pub mod imu;
 pub mod state;
 pub mod telemetry;
 pub mod thermistor;
-mod vec3;
+mod vec;
 
 #[defmt::panic_handler]
 fn panic() -> ! {
