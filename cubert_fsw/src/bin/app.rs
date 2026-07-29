@@ -266,8 +266,13 @@ mod app {
 
     #[task(priority = 1, local = [tx], shared = [sensor_data, state])]
     async fn transmit_telemetry(mut cx: transmit_telemetry::Context) {
+        let mut seq_num = 0;
+
         loop {
             let packet = cx.shared.sensor_data.lock(|d| TelemetryPacket {
+                seq_num, 
+                state: cx.shared.state.lock(|s| *s),
+                fault_flags: faults::get().bits(),
                 accel: d.imu_data.sensor_data.accel,
                 mag: d.imu_data.sensor_data.mag,
                 gyro: d.imu_data.sensor_data.gyro,
@@ -280,6 +285,8 @@ mod app {
                     nb::block!(cx.local.tx.write(byte)).ok();
                 }
             }
+
+            seq_num += 1;
 
             let delay_ms = cx.shared.state.lock(|s| match s {
                 State::SafeMode => SAFE_TELEMETRY_TX_MS,

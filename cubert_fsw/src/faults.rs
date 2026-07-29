@@ -1,9 +1,11 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use bitflags::bitflags;
+use serde::{Serialize, Deserialize};
 
 bitflags! {
-    #[derive(Debug, Clone, Copy, Default)]
+    #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+    #[serde(transparent)]
     pub struct FaultFlags: u32 {
         const OVERHEAT = 1 << 0;
         const UNDERTEMP = 1 << 1;

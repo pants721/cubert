@@ -1,10 +1,14 @@
+use postcard::experimental::max_size::MaxSize;
+use serde::{Serialize, Deserialize};
+
 use crate::{event::Event, faults};
 
-#[derive(Clone, Copy)]
+#[repr(u8)]
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, MaxSize)]
 pub enum State {
-    Boot,
-    Nominal,
-    SafeMode,
+    Boot = 0,
+    Nominal = 1,
+    SafeMode = 2,
 }
 
 impl State {

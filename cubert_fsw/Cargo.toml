@@ -5,7 +5,7 @@ edition = "2021"
 version = "0.1.0"
 
 [dependencies]
-bitflags = "2.13.0"
+bitflags = { version = "2.13.0", features = ["serde"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 defmt = { version = "0.3", features = ["encoding-rzcobs"] }
 defmt-brtt = { version = "0.1", default-features = false, features = ["rtt"] }
