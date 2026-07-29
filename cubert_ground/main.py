@@ -105,7 +105,9 @@ def _serial_loop() -> None:
             time.sleep(2)
 
 
-app = Dash(__name__)
+app = Dash(__name__, update_title=None)
+
+app.title = "CUBERT Telemetry Dashboard"
 
 _AXES = ["X", "Y", "Z"]
 _COLORS = ["#e74c3c", "#2ecc71", "#3498db"]
@@ -125,7 +127,7 @@ _GRAPH_LAYOUT = dict(
 app.layout = html.Div(
     style={"backgroundColor": _BG, "minHeight": "100vh", "padding": "24px", "fontFamily": "monospace"},
     children=[
-        html.H2("cubert telemetry", style={"color": "#888", "fontWeight": "normal", "margin": "0 0 20px"}),
+        html.H2("CUBERT telemetry", style={"color": "#888", "fontWeight": "normal", "margin": "0 0 20px"}),
         dcc.Interval(id="tick", interval=100),
         html.Div(
             id="temp-card",
