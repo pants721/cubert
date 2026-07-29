@@ -10,12 +10,7 @@ use cubert as _;
 )]
 mod app {
     use cubert::{
-        event::Event,
-        faults::{self, FaultFlags},
-        imu,
-        state::State,
-        telemetry::TelemetryPacket,
-        thermistor, SensorData,
+        SensorData, event::Event, faults::{self, FaultFlags}, imu, state::State, telemetry::TelemetryPacket, thermistor
     };
     use embedded_hal_nb::serial::Write as _;
     use postcard::experimental::max_size::MaxSize;
@@ -41,8 +36,10 @@ mod app {
     stm32_tim2_monotonic!(Mono, 1_000_000);
 
     const IMU_POLL_MS: u64 = 10;
+    const SAFE_IMU_POLL_MS: u64 = 1000;
     const THERMISTOR_POLL_MS: u64 = 500;
     const TELEMETRY_TX_MS: u64 = 100;
+    const SAFE_TELEMETRY_TX_MS: u64 = 1000;
     const STATUS_LED_MS: u64 = 500;
 
     const EVENT_CHANNEL_SIZE: usize = 8;
@@ -136,7 +133,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [i2c1, imu_sender], shared = [sensor_data])]
+    #[task(priority = 1, local = [i2c1, imu_sender], shared = [state, sensor_data])]
     async fn read_imu(mut cx: read_imu::Context) {
         match imu::init(&mut cx.local.i2c1, &mut Mono).await {
             Ok(_) => {
@@ -183,7 +180,11 @@ mod app {
                 }
             }
 
-            Mono::delay(IMU_POLL_MS.millis()).await;
+            let delay_ms = cx.shared.state.lock(|s| match s {
+                State::SafeMode => SAFE_IMU_POLL_MS,
+                _ => IMU_POLL_MS,
+            });
+            Mono::delay(delay_ms.millis()).await;
         }
     }
 
@@ -249,7 +250,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [tx], shared = [sensor_data])]
+    #[task(priority = 1, local = [tx], shared = [sensor_data, state])]
     async fn transmit_telemetry(mut cx: transmit_telemetry::Context) {
         loop {
             let packet = cx.shared.sensor_data.lock(|d| TelemetryPacket {
@@ -266,7 +267,12 @@ mod app {
                 }
             }
 
-            Mono::delay(TELEMETRY_TX_MS.millis()).await;
+            let delay_ms = cx.shared.state.lock(|s| match s {
+                State::SafeMode => SAFE_TELEMETRY_TX_MS,
+                _ => TELEMETRY_TX_MS,
+            });
+
+            Mono::delay(delay_ms.millis()).await;
         }
     }
 
