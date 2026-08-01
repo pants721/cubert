@@ -10,7 +10,7 @@ use cubert_fsw as _;
 )]
 mod app {
     use cubert_fsw::{
-        event::Event, faults::{self, FaultFlags}, imu::{self, ImuData}, state::State, telemetry::TelemetryPacket, thermistor
+        commands::Command, events::Event, faults::{self, FaultFlags}, imu::{self, ImuData}, state::State, telemetry::TelemetryPacket, thermistor
     };
     use embedded_hal_nb::serial::Write as _;
     use postcard::experimental::max_size::MaxSize;
@@ -46,6 +46,7 @@ mod app {
     const IWDG_TIMEOUT_S: u32 = 5;
 
     const EVENT_CHANNEL_SIZE: usize = 8;
+    const CMD_CHANNEL_SIZE: usize = 8;
 
     #[shared]
     struct Shared {
@@ -63,9 +64,13 @@ mod app {
         adc: Adc<ADC1>,
         thermistor_pin: PA1<Analog>,
         tx: serial::Tx<USART2>,
+        rx: serial::Rx<USART2>,
         therm_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         imu_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
-        sm_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
+        cmd_handler_evt_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
+        sm_evt_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
+        cmd_sender: Sender<'static, Command, CMD_CHANNEL_SIZE>,
+        cmd_handler_recv: Receiver<'static, Command, CMD_CHANNEL_SIZE>,
 
         iwdg: IndependentWatchdog,
     }
@@ -107,15 +112,20 @@ mod app {
         let i2c1 = I2c::new(dp.I2C1, (scl, sda), 100.kHz(), &mut rcc);
 
         let tx_pin = gpioa.pa2.into_alternate::<7>();
-        let tx = serial::Serial::tx(dp.USART2, tx_pin, 115200.bps(), &mut rcc).unwrap();
+        let rx_pin = gpioa.pa3.into_alternate::<7>();
+        let serial = serial::Serial::new(dp.USART2, (tx_pin, rx_pin), 115200.bps(), &mut rcc).unwrap(); // XXX: unwrap
+        let (tx, rx) = serial.split();
 
-        let (sender, receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
+        let (evt_sender, evt_receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
+        let (cmd_sender, cmd_receiver) = make_channel!(Command, CMD_CHANNEL_SIZE);
 
         update_status_led::spawn().ok();
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
         transmit_telemetry::spawn().ok();
         run_state_machine::spawn().ok();
+        receive_commands::spawn().ok();
+        handle_command::spawn().ok();
 
         (
             Shared {
@@ -131,9 +141,13 @@ mod app {
                 adc,
                 thermistor_pin,
                 tx,
-                therm_sender: sender.clone(),
-                imu_sender: sender.clone(),
-                sm_recv: receiver,
+                rx,
+                therm_sender: evt_sender.clone(),
+                imu_sender: evt_sender.clone(),
+                cmd_handler_evt_sender: evt_sender,
+                cmd_sender,
+                sm_evt_recv: evt_receiver,
+                cmd_handler_recv: cmd_receiver,
                 iwdg,
             },
         )
@@ -320,10 +334,62 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [sm_recv], shared = [state])]
+    #[task(priority = 1, local = [rx, cmd_sender])]
+    async fn receive_commands(cx: receive_commands::Context) {
+        use embedded_hal_nb::serial::Read as _;
+
+        let mut buf = [0u8; Command::POSTCARD_MAX_SIZE + 2];
+        let mut len = 0;
+        
+        loop {
+            match cx.local.rx.read() {
+                Ok(0x00) => {
+                    if len > 0 {
+                        if let Ok(cmd) = postcard::from_bytes_cobs::<Command>(&mut buf[..len]) {
+                            cx.local.cmd_sender.try_send(cmd).ok();
+                        }
+                        len = 0;
+                    }
+                }
+                Ok(byte) => {
+                    if len < buf.len() {
+                        buf[len] = byte;
+                        len += 1;
+                    } else {
+                        len = 0; // overflow, discard frame
+                    }
+                }
+                Err(nb::Error::WouldBlock) => {
+                    Mono::delay(1u64.millis()).await;
+                }
+                Err(_) => {
+                    len = 0; // framing / uart err, reset
+                }
+            }
+        }
+    }
+
+    #[task(priority = 1, local = [cmd_handler_recv, cmd_handler_evt_sender])]
+    async fn handle_command(cx: handle_command::Context) {
+        loop {
+            if let Ok(cmd) = cx.local.cmd_handler_recv.recv().await {
+                match cmd {
+                    Command::EnterSafeMode => {
+                        cx.local.cmd_handler_evt_sender.try_send(Event::SafeModeRequested).ok();
+                    }
+                    Command::ClearFaults(ff_bits) => {
+                        faults::clear(FaultFlags::from_bits_truncate(ff_bits));
+                        cx.local.cmd_handler_evt_sender.try_send(Event::FaultCleared).ok();
+                    }
+                } 
+            }
+        }
+    }
+
+    #[task(priority = 1, local = [sm_evt_recv], shared = [state])]
     async fn run_state_machine(mut cx: run_state_machine::Context) {
         loop {
-            if let Ok(event) = cx.local.sm_recv.recv().await {
+            if let Ok(event) = cx.local.sm_evt_recv.recv().await {
                 cx.shared.state.lock(|s| *s = s.transition(event));
             }
         }

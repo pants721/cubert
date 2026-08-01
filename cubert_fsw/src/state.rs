@@ -1,7 +1,7 @@
 use postcard::experimental::max_size::MaxSize;
 use serde::{Serialize, Deserialize};
 
-use crate::{event::Event, faults};
+use crate::{events::Event, faults};
 
 #[repr(u8)]
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, MaxSize)]
@@ -29,6 +29,10 @@ impl State {
                     defmt::info!("SafeMode -> Nominal");
                     State::Nominal
                 }
+            }
+            (State::Nominal, Event::SafeModeRequested) => {
+                defmt::info!("Nominal -> SafeMode (commanded)");
+                State::SafeMode
             }
             (state, _) => *state,
         }

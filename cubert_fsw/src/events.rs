@@ -7,4 +7,5 @@ pub enum Event {
 
     FaultDetected(FaultFlags),
     FaultCleared,
+    SafeModeRequested,
 }
