@@ -29,7 +29,7 @@ mod app {
         prelude::*,
         rcc::Config,
         serial::{self, RxListen},
-        syscfg::SysCfg, watchdog::IndependentWatchdog,
+        watchdog::IndependentWatchdog,
     };
 use strum::AsRefStr;
 
@@ -60,7 +60,6 @@ use strum::AsRefStr;
 
     #[local]
     struct Local {
-        syscfg: SysCfg,
         button: PC13<Input>,
         i2c1: I2c<I2C1>,
         adc: Adc<ADC1>,
@@ -179,7 +178,6 @@ use strum::AsRefStr;
                 last_cmd_status: CmdStatus::None,
             },
             Local {
-                syscfg,
                 button,
                 i2c1,
                 adc,

@@ -20,7 +20,11 @@ impl State {
             (State::Boot, Event::ImuReady) => State::Nominal,
             (State::Nominal, Event::FaultDetected(_)) => State::SafeMode,
             (State::SafeMode, Event::FaultCleared) => {
-                if faults::any() { State::SafeMode } else { State::Nominal }
+                if faults::any() {
+                    State::SafeMode
+                } else {
+                    State::Nominal
+                }
             }
             (State::Nominal, Event::SafeModeRequested) => State::SafeMode,
             (State::SafeMode, Event::SafeModeRecoveryRequested) => State::Nominal,

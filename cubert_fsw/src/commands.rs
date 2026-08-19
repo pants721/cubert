@@ -14,15 +14,10 @@ pub struct CommandFrame {
     pub cmd: Command,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, MaxSize, defmt::Format)]
+#[derive(Default, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, MaxSize, defmt::Format)]
 pub enum CmdStatus {
+    #[default]
     None,
     Ok(u32),
     Rejected(u32),
-}
-
-impl Default for CmdStatus {
-    fn default() -> Self {
-        CmdStatus::None
-    }
 }
