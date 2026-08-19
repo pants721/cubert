@@ -31,6 +31,7 @@ mod app {
         serial::{self, RxListen},
         syscfg::SysCfg, watchdog::IndependentWatchdog,
     };
+use strum::AsRefStr;
 
     stm32_tim2_monotonic!(Mono, 1_000_000);
 
@@ -80,7 +81,7 @@ mod app {
     }
 
 
-    #[derive(Debug)]
+    #[derive(AsRefStr, Debug)]
     pub enum ResetReason {
         LowPower,
         WindowWatchdog,
@@ -98,7 +99,7 @@ mod app {
 
         let dp = cx.device;
 
-        let mut csr = dp.RCC.csr().read();
+        let csr = dp.RCC.csr().read();
         let reason = if csr.lpwrrstf().bit_is_set() {
             ResetReason::LowPower
         } else if csr.wwdgrstf().bit_is_set() {
@@ -116,6 +117,11 @@ mod app {
         } else {
             ResetReason::Unknown
         };
+
+        // reset reset flags
+        dp.RCC.csr().modify(|_, w| w.rmvf().set_bit());
+
+        defmt::info!("Last reset caused by: {}", reason.as_ref());
 
         let mut rcc = dp.RCC.freeze(Config::hsi().sysclk(48.MHz()));
 
