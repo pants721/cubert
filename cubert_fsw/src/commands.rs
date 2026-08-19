@@ -4,6 +4,7 @@ use serde::{Serialize, Deserialize};
 #[derive(Serialize, Deserialize, Debug, PartialEq, MaxSize, defmt::Format)]
 pub enum Command {
     EnterSafeMode,
+    RecoverSafeMode,
     ClearFaults(u32),
 }
 

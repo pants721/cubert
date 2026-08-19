@@ -1,0 +1,49 @@
+/* accent-color alone doesn't fully override native checkbox theming in every
+   browser (borders/focus ring can stay OS-accent-colored). Draw it ourselves
+   instead so it can't pick up the system purple. */
+#clear-faults-checklist input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 13px;
+    height: 13px;
+    margin: 0 6px 0 0;
+    vertical-align: middle;
+    border: 1px solid #2a2a2a;
+    border-radius: 2px;
+    background-color: #1a1a1a;
+    cursor: pointer;
+}
+
+#clear-faults-checklist input[type="checkbox"]:checked {
+    background-color: #888;
+    border-color: #888;
+}
+
+#clear-faults-checklist input[type="checkbox"]:checked::after {
+    content: "";
+    display: block;
+    width: 3px;
+    height: 6px;
+    margin: 1px auto;
+    border: solid #1a1a1a;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+#clear-faults-checklist input[type="checkbox"]:focus-visible {
+    outline: 1px solid #888;
+    outline-offset: 1px;
+}
+
+/* The purple is Dash's own built-in stylesheet, not anything we set:
+   .dash-options-list-option's base color comes from --Dash-Text-Strong,
+   but on hover/focus-within it switches to --Dash-Fill-Interactive-Strong,
+   which defaults to #7f4bc4 (purple). `inherit` just fell through to the
+   browser's black default since nothing up the tree sets a color, so pin
+   it to the same light text color the rest of the dashboard uses instead. */
+#clear-faults-checklist .dash-options-list-option,
+#clear-faults-checklist .dash-options-list-option:not(:has(input[disabled])):hover,
+#clear-faults-checklist .dash-options-list-option:not(:has(input[disabled])):focus-within,
+#clear-faults-checklist .dash-options-list-option:has(input[disabled]) {
+    color: #ccc;
+}

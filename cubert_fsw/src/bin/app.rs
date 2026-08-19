@@ -396,6 +396,9 @@ mod app {
                     Command::EnterSafeMode => {
                         cx.local.cmd_handler_evt_sender.try_send(Event::SafeModeRequested).ok();
                     }
+                    Command::RecoverSafeMode => {
+                        cx.local.cmd_handler_evt_sender.try_send(Event::SafeModeRecoveryRequested).ok();
+                    }
                     Command::ClearFaults(ff_bits) => {
                         faults::clear(FaultFlags::from_bits_truncate(ff_bits));
                         cx.local.cmd_handler_evt_sender.try_send(Event::FaultCleared).ok();

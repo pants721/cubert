@@ -34,7 +34,7 @@ _cmd_lock = threading.Lock()
 _next_cmd_seq: int = 0
 _cmd_queue: collections.deque[dict] = collections.deque(maxlen=50)
 
-_CMD_VARIANTS = {"EnterSafeMode": 0, "ClearFaults": 1}
+_CMD_VARIANTS = {"EnterSafeMode": 0, "RecoverSafeMode": 1, "ClearFaults": 2}
 
 # From states.csv
 _STATE_NAMES = {0: "Boot", 1: "Nominal", 2: "SafeMode"}
@@ -367,6 +367,7 @@ app.layout = html.Div(
                     children=[
                         html.Div("commands", style={"color": "#555", "fontSize": "11px", "marginBottom": "4px"}),
                         html.Button("Enter Safe Mode", id="btn-safe-mode", n_clicks=0, style=_BTN_STYLE),
+                        html.Button("Recover Safe Mode", id="btn-recover-safe-mode", n_clicks=0, style=_BTN_STYLE),
                         html.Div(
                             style={"marginTop": "12px"},
                             children=[
@@ -376,7 +377,6 @@ app.layout = html.Div(
                                     value=[],
                                     style={"fontSize": "12px"},
                                     labelStyle={"display": "block", "marginBottom": "2px"},
-                                    inputStyle={"accentColor": "#888"},
                                 ),
                                 html.Button(
                                     "Clear Selected Faults",
@@ -547,13 +547,18 @@ def _update(_: int) -> tuple:
 @app.callback(
     Output("cmd-send-dummy", "children"),
     Input("btn-safe-mode", "n_clicks"),
+    Input("btn-recover-safe-mode", "n_clicks"),
     Input("btn-clear-faults", "n_clicks"),
     State("clear-faults-checklist", "value"),
     prevent_initial_call=True,
 )
-def _on_command_click(_safe_clicks: int, _clear_clicks: int, selected_faults: list[int]) -> str:
+def _on_command_click(
+    _safe_clicks: int, _recover_clicks: int, _clear_clicks: int, selected_faults: list[int]
+) -> str:
     if ctx.triggered_id == "btn-safe-mode":
         _send_command("EnterSafeMode", _CMD_VARIANTS["EnterSafeMode"], None)
+    elif ctx.triggered_id == "btn-recover-safe-mode":
+        _send_command("RecoverSafeMode", _CMD_VARIANTS["RecoverSafeMode"], None)
     elif ctx.triggered_id == "btn-clear-faults":
         bits = 0
         for bit in selected_faults or []:

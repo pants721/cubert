@@ -34,6 +34,10 @@ impl State {
                 defmt::info!("Nominal -> SafeMode (commanded)");
                 State::SafeMode
             }
+            (State::SafeMode, Event::SafeModeRecoveryRequested) => {
+                defmt::info!("SafeMode -> Nominal (commanded)");
+                State::Nominal
+            }
             (state, _) => *state,
         }
     }
