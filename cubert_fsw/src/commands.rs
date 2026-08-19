@@ -1,5 +1,5 @@
 use postcard::experimental::max_size::MaxSize;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, MaxSize, defmt::Format)]
 pub enum Command {
@@ -14,7 +14,9 @@ pub struct CommandFrame {
     pub cmd: Command,
 }
 
-#[derive(Default, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, MaxSize, defmt::Format)]
+#[derive(
+    Default, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, MaxSize, defmt::Format,
+)]
 pub enum CmdStatus {
     #[default]
     None,

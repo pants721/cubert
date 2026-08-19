@@ -1,7 +1,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use bitflags::bitflags;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 
 bitflags! {
     #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]

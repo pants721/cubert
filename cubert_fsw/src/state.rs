@@ -1,5 +1,5 @@
 use postcard::experimental::max_size::MaxSize;
-use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
 use strum::AsRefStr;
 
 use crate::{events::Event, faults};

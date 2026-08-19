@@ -1,4 +1,7 @@
-use embedded_hal::{digital::{InputPin, OutputPin}, i2c::I2c};
+use embedded_hal::{
+    digital::{InputPin, OutputPin},
+    i2c::I2c,
+};
 use rtic_monotonics::rtic_time::embedded_hal_async::delay::DelayNs;
 
 use crate::vec::{Vec3, Vec4};
@@ -66,7 +69,7 @@ pub struct ImuSensorData {
     pub accel: Vec3<i16>,
     pub mag: Vec3<i16>,
     pub gyro: Vec3<i16>,
-    pub attitude_quat: Vec4<i16>
+    pub attitude_quat: Vec4<i16>,
 }
 
 impl ImuSensorData {

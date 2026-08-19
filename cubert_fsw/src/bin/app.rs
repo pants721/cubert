@@ -10,7 +10,13 @@ use cubert_fsw as _;
 )]
 mod app {
     use cubert_fsw::{
-        commands::{CmdStatus, Command, CommandFrame}, events::Event, faults::{self, FaultFlags}, imu::{self, ImuData}, state::State, telemetry::TelemetryPacket, thermistor
+        commands::{CmdStatus, Command, CommandFrame},
+        events::Event,
+        faults::{self, FaultFlags},
+        imu::{self, ImuData},
+        state::State,
+        telemetry::TelemetryPacket,
+        thermistor,
     };
     use embedded_hal_nb::serial::Write as _;
     use postcard::experimental::max_size::MaxSize;
@@ -21,9 +27,10 @@ mod app {
     };
     use stm32f4xx_hal::{
         adc::{
-            Adc, config::{AdcConfig, SampleTime}
+            config::{AdcConfig, SampleTime},
+            Adc,
         },
-        gpio::{Analog, Edge, Input, Output, PA1, PA5, PC13, PushPull},
+        gpio::{Analog, Edge, Input, Output, PushPull, PA1, PA5, PC13},
         i2c::I2c,
         pac::{ADC1, I2C1, USART2},
         prelude::*,
@@ -31,7 +38,7 @@ mod app {
         serial::{self, RxListen},
         watchdog::IndependentWatchdog,
     };
-use strum::AsRefStr;
+    use strum::AsRefStr;
 
     stm32_tim2_monotonic!(Mono, 1_000_000);
 
@@ -78,7 +85,6 @@ use strum::AsRefStr;
 
         iwdg: IndependentWatchdog,
     }
-
 
     #[derive(AsRefStr, Debug)]
     pub enum ResetReason {
@@ -155,7 +161,8 @@ use strum::AsRefStr;
 
         let tx_pin = gpioa.pa2.into_alternate::<7>();
         let rx_pin = gpioa.pa3.into_alternate::<7>();
-        let serial = serial::Serial::new(dp.USART2, (tx_pin, rx_pin), 115200.bps(), &mut rcc).unwrap(); // XXX: unwrap
+        let serial =
+            serial::Serial::new(dp.USART2, (tx_pin, rx_pin), 115200.bps(), &mut rcc).unwrap(); // XXX: unwrap
         let (tx, mut rx) = serial.split();
         rx.listen();
 
@@ -345,14 +352,22 @@ use strum::AsRefStr;
 
         loop {
             let (accel, mag, gyro, attitude_quat) = cx.shared.imu_data.lock(|d| {
-                (d.sensor_data.accel, d.sensor_data.mag, d.sensor_data.gyro, d.sensor_data.attitude_quat)
+                (
+                    d.sensor_data.accel,
+                    d.sensor_data.mag,
+                    d.sensor_data.gyro,
+                    d.sensor_data.attitude_quat,
+                )
             });
             let temp = cx.shared.temp_c.lock(|t| *t);
             let (state_val, delay_ms) = cx.shared.state.lock(|s| {
-                (*s, match s {
-                    State::SafeMode => SAFE_TELEMETRY_TX_MS,
-                    _ => TELEMETRY_TX_MS,
-                })
+                (
+                    *s,
+                    match s {
+                        State::SafeMode => SAFE_TELEMETRY_TX_MS,
+                        _ => TELEMETRY_TX_MS,
+                    },
+                )
             });
             let last_cmd_status = cx.shared.last_cmd_status.lock(|s| *s);
             let packet = TelemetryPacket {
@@ -433,14 +448,23 @@ use strum::AsRefStr;
             if let Ok(frame) = cx.local.cmd_handler_recv.recv().await {
                 match frame.cmd {
                     Command::EnterSafeMode => {
-                        cx.local.cmd_handler_evt_sender.try_send(Event::SafeModeRequested).ok();
+                        cx.local
+                            .cmd_handler_evt_sender
+                            .try_send(Event::SafeModeRequested)
+                            .ok();
                     }
                     Command::RecoverSafeMode => {
-                        cx.local.cmd_handler_evt_sender.try_send(Event::SafeModeRecoveryRequested).ok();
+                        cx.local
+                            .cmd_handler_evt_sender
+                            .try_send(Event::SafeModeRecoveryRequested)
+                            .ok();
                     }
                     Command::ClearFaults(ff_bits) => {
                         faults::clear(FaultFlags::from_bits_truncate(ff_bits));
-                        cx.local.cmd_handler_evt_sender.try_send(Event::FaultCleared).ok();
+                        cx.local
+                            .cmd_handler_evt_sender
+                            .try_send(Event::FaultCleared)
+                            .ok();
                     }
                 }
                 cx.shared
@@ -476,13 +500,19 @@ use strum::AsRefStr;
 
     #[task(binds = EXTI15_10, shared = [state], local = [btn_handler_evt_sender, button])]
     fn handle_button_press(mut cx: handle_button_press::Context) {
-        cx.shared.state.lock(|s| 
+        cx.shared.state.lock(|s| {
             if *s == State::Nominal {
-                cx.local.btn_handler_evt_sender.try_send(Event::SafeModeRequested).ok();
+                cx.local
+                    .btn_handler_evt_sender
+                    .try_send(Event::SafeModeRequested)
+                    .ok();
             } else if *s == State::SafeMode {
-                cx.local.btn_handler_evt_sender.try_send(Event::SafeModeRecoveryRequested).ok();
+                cx.local
+                    .btn_handler_evt_sender
+                    .try_send(Event::SafeModeRecoveryRequested)
+                    .ok();
             }
-        );
+        });
 
         cx.local.button.clear_interrupt_pending_bit();
     }

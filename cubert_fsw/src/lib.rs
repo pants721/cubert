@@ -6,13 +6,13 @@ use defmt_brtt as _;
 use panic_probe as _;
 use stm32f4xx_hal as _;
 
+pub mod commands;
 pub mod events;
 pub mod faults;
 pub mod imu;
 pub mod state;
 pub mod telemetry;
 pub mod thermistor;
-pub mod commands;
 mod vec;
 
 #[defmt::panic_handler]
