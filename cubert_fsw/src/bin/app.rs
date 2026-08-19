@@ -69,6 +69,7 @@ mod app {
         therm_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         imu_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         cmd_handler_evt_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
+        btn_handler_evt_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         sm_evt_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
         cmd_sender: Sender<'static, CommandFrame, CMD_CHANNEL_SIZE>,
         cmd_handler_recv: Receiver<'static, CommandFrame, CMD_CHANNEL_SIZE>,
@@ -148,7 +149,8 @@ mod app {
                 rx,
                 therm_sender: evt_sender.clone(),
                 imu_sender: evt_sender.clone(),
-                cmd_handler_evt_sender: evt_sender,
+                cmd_handler_evt_sender: evt_sender.clone(),
+                btn_handler_evt_sender: evt_sender,
                 cmd_sender,
                 sm_evt_recv: evt_receiver,
                 cmd_handler_recv: cmd_receiver,
@@ -433,5 +435,18 @@ mod app {
 
             Mono::delay(STATUS_LED_MS.millis()).await;
         }
+    }
+
+    #[task(binds = EXTI15_10, shared = [state], local = [btn_handler_evt_sender, button])]
+    fn handle_button_press(mut cx: handle_button_press::Context) {
+        cx.shared.state.lock(|s| 
+            if *s == State::Nominal {
+                cx.local.btn_handler_evt_sender.try_send(Event::SafeModeRequested).ok();
+            } else if *s == State::SafeMode {
+                cx.local.btn_handler_evt_sender.try_send(Event::SafeModeRecoveryRequested).ok();
+            }
+        );
+
+        cx.local.button.clear_interrupt_pending_bit();
     }
 }
