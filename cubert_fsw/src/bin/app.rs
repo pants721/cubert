@@ -10,7 +10,7 @@ use cubert_fsw as _;
 )]
 mod app {
     use cubert_fsw::{
-        commands::Command, events::Event, faults::{self, FaultFlags}, imu::{self, ImuData}, state::State, telemetry::TelemetryPacket, thermistor
+        commands::{CmdStatus, Command, CommandFrame}, events::Event, faults::{self, FaultFlags}, imu::{self, ImuData}, state::State, telemetry::TelemetryPacket, thermistor
     };
     use embedded_hal_nb::serial::Write as _;
     use postcard::experimental::max_size::MaxSize;
@@ -28,7 +28,7 @@ mod app {
         pac::{ADC1, I2C1, USART2},
         prelude::*,
         rcc::Config,
-        serial,
+        serial::{self, RxListen},
         syscfg::SysCfg, watchdog::IndependentWatchdog,
     };
 
@@ -54,6 +54,7 @@ mod app {
         imu_data: ImuData,
         temp_c: f32,
         state: State,
+        last_cmd_status: CmdStatus,
     }
 
     #[local]
@@ -69,8 +70,10 @@ mod app {
         imu_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         cmd_handler_evt_sender: Sender<'static, Event, EVENT_CHANNEL_SIZE>,
         sm_evt_recv: Receiver<'static, Event, EVENT_CHANNEL_SIZE>,
-        cmd_sender: Sender<'static, Command, CMD_CHANNEL_SIZE>,
-        cmd_handler_recv: Receiver<'static, Command, CMD_CHANNEL_SIZE>,
+        cmd_sender: Sender<'static, CommandFrame, CMD_CHANNEL_SIZE>,
+        cmd_handler_recv: Receiver<'static, CommandFrame, CMD_CHANNEL_SIZE>,
+        cmd_buf: [u8; CommandFrame::POSTCARD_MAX_SIZE + 2],
+        cmd_buf_len: usize,
 
         iwdg: IndependentWatchdog,
     }
@@ -114,17 +117,17 @@ mod app {
         let tx_pin = gpioa.pa2.into_alternate::<7>();
         let rx_pin = gpioa.pa3.into_alternate::<7>();
         let serial = serial::Serial::new(dp.USART2, (tx_pin, rx_pin), 115200.bps(), &mut rcc).unwrap(); // XXX: unwrap
-        let (tx, rx) = serial.split();
+        let (tx, mut rx) = serial.split();
+        rx.listen();
 
         let (evt_sender, evt_receiver) = make_channel!(Event, EVENT_CHANNEL_SIZE);
-        let (cmd_sender, cmd_receiver) = make_channel!(Command, CMD_CHANNEL_SIZE);
+        let (cmd_sender, cmd_receiver) = make_channel!(CommandFrame, CMD_CHANNEL_SIZE);
 
         update_status_led::spawn().ok();
         read_imu::spawn().ok();
         read_thermistor::spawn().ok();
         transmit_telemetry::spawn().ok();
         run_state_machine::spawn().ok();
-        receive_commands::spawn().ok();
         handle_command::spawn().ok();
 
         (
@@ -133,6 +136,7 @@ mod app {
                 imu_data: ImuData::default(),
                 temp_c: 0.0,
                 state: State::Boot,
+                last_cmd_status: CmdStatus::None,
             },
             Local {
                 syscfg,
@@ -148,6 +152,8 @@ mod app {
                 cmd_sender,
                 sm_evt_recv: evt_receiver,
                 cmd_handler_recv: cmd_receiver,
+                cmd_buf: [0u8; CommandFrame::POSTCARD_MAX_SIZE + 2],
+                cmd_buf_len: 0,
                 iwdg,
             },
         )
@@ -294,7 +300,7 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [tx], shared = [imu_data, temp_c, state])]
+    #[task(priority = 1, local = [tx], shared = [imu_data, temp_c, state, last_cmd_status])]
     async fn transmit_telemetry(mut cx: transmit_telemetry::Context) {
         let mut seq_num = 0;
 
@@ -309,11 +315,13 @@ mod app {
                     _ => TELEMETRY_TX_MS,
                 })
             });
+            let last_cmd_status = cx.shared.last_cmd_status.lock(|s| *s);
             let packet = TelemetryPacket {
                 seq_num,
                 timestamp_us: Mono::now().ticks(),
                 state: state_val,
                 fault_flags: faults::get().bits(),
+                last_cmd_status,
                 accel,
                 mag,
                 gyro,
@@ -334,46 +342,57 @@ mod app {
         }
     }
 
-    #[task(priority = 1, local = [rx, cmd_sender])]
-    async fn receive_commands(cx: receive_commands::Context) {
+    #[task(binds = USART2, priority = 2, local = [rx, cmd_sender, cmd_buf, cmd_buf_len], shared = [last_cmd_status])]
+    fn on_command_rx(mut cx: on_command_rx::Context) {
         use embedded_hal_nb::serial::Read as _;
 
-        let mut buf = [0u8; Command::POSTCARD_MAX_SIZE + 2];
-        let mut len = 0;
-        
-        loop {
-            match cx.local.rx.read() {
-                Ok(0x00) => {
-                    if len > 0 {
-                        if let Ok(cmd) = postcard::from_bytes_cobs::<Command>(&mut buf[..len]) {
-                            cx.local.cmd_sender.try_send(cmd).ok();
+        match cx.local.rx.read() {
+            Ok(0x00) => {
+                let len = *cx.local.cmd_buf_len;
+                if len > 0 {
+                    match postcard::from_bytes_cobs::<CommandFrame>(&mut cx.local.cmd_buf[..len]) {
+                        Ok(frame) => {
+                            cx.local.cmd_sender.try_send(frame).ok();
                         }
-                        len = 0;
+                        Err(_) => {
+                            defmt::warn!("Failed to decode command frame");
+                            cx.shared
+                                .last_cmd_status
+                                .lock(|s| *s = CmdStatus::Rejected(u32::MAX));
+                        }
                     }
+                    *cx.local.cmd_buf_len = 0;
                 }
-                Ok(byte) => {
-                    if len < buf.len() {
-                        buf[len] = byte;
-                        len += 1;
-                    } else {
-                        len = 0; // overflow, discard frame
-                    }
+            }
+            Ok(byte) => {
+                if *cx.local.cmd_buf_len < cx.local.cmd_buf.len() {
+                    let len = *cx.local.cmd_buf_len;
+                    cx.local.cmd_buf[len] = byte;
+                    *cx.local.cmd_buf_len += 1;
+                } else {
+                    *cx.local.cmd_buf_len = 0; // overflow, discard frame
                 }
-                Err(nb::Error::WouldBlock) => {
-                    Mono::delay(1u64.millis()).await;
-                }
-                Err(_) => {
-                    len = 0; // framing / uart err, reset
-                }
+            }
+            Err(nb::Error::WouldBlock) => {}
+            Err(nb::Error::Other(e)) => {
+                let kind = match e {
+                    serial::Error::Overrun => "overrun",
+                    serial::Error::FrameFormat => "frame_format",
+                    serial::Error::Parity => "parity",
+                    serial::Error::Noise => "noise",
+                    _ => "other",
+                };
+                defmt::warn!("UART RX error while receiving command: {}", kind);
+                *cx.local.cmd_buf_len = 0; // framing / uart err, reset
             }
         }
     }
 
-    #[task(priority = 1, local = [cmd_handler_recv, cmd_handler_evt_sender])]
-    async fn handle_command(cx: handle_command::Context) {
+    #[task(priority = 1, local = [cmd_handler_recv, cmd_handler_evt_sender], shared = [state, last_cmd_status])]
+    async fn handle_command(mut cx: handle_command::Context) {
         loop {
-            if let Ok(cmd) = cx.local.cmd_handler_recv.recv().await {
-                match cmd {
+            if let Ok(frame) = cx.local.cmd_handler_recv.recv().await {
+                match frame.cmd {
                     Command::EnterSafeMode => {
                         cx.local.cmd_handler_evt_sender.try_send(Event::SafeModeRequested).ok();
                     }
@@ -381,7 +400,10 @@ mod app {
                         faults::clear(FaultFlags::from_bits_truncate(ff_bits));
                         cx.local.cmd_handler_evt_sender.try_send(Event::FaultCleared).ok();
                     }
-                } 
+                }
+                cx.shared
+                    .last_cmd_status
+                    .lock(|s| *s = CmdStatus::Ok(frame.seq));
             }
         }
     }
