@@ -79,11 +79,44 @@ mod app {
         iwdg: IndependentWatchdog,
     }
 
+
+    #[derive(Debug)]
+    pub enum ResetReason {
+        LowPower,
+        WindowWatchdog,
+        IndependentWatchdog,
+        Software,
+        PowerOnPowerDown,
+        PinReset,
+        BrownOut,
+        Unknown,
+    }
+
     #[init]
     fn init(cx: init::Context) -> (Shared, Local) {
         defmt::info!("Initializing");
 
         let dp = cx.device;
+
+        let mut csr = dp.RCC.csr().read();
+        let reason = if csr.lpwrrstf().bit_is_set() {
+            ResetReason::LowPower
+        } else if csr.wwdgrstf().bit_is_set() {
+            ResetReason::WindowWatchdog
+        } else if csr.wdgrstf().bit_is_set() {
+            ResetReason::IndependentWatchdog
+        } else if csr.sftrstf().bit_is_set() {
+            ResetReason::Software
+        } else if csr.porrstf().bit_is_set() {
+            ResetReason::PowerOnPowerDown
+        } else if csr.padrstf().bit_is_set() {
+            ResetReason::PinReset
+        } else if csr.borrstf().bit_is_set() {
+            ResetReason::BrownOut
+        } else {
+            ResetReason::Unknown
+        };
+
         let mut rcc = dp.RCC.freeze(Config::hsi().sysclk(48.MHz()));
 
         let mut iwdg = IndependentWatchdog::new(dp.IWDG);
