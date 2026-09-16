@@ -23,7 +23,6 @@ const T_CONFIG_MS: u32 = 10;
 const T_OPMODE_MS: u32 = 25;
 const T_RESET_MS: u32 = 700; // BNO055 needs ~650ms after RST_SYS before I2C is ready
 
-// At 48 MHz, 240 cycles ≈ 5 µs — half-period for 100 kHz I2C
 const BUS_RECOVERY_HALF_PERIOD_CYCLES: u32 = 240;
 
 const ACCEL_OFFSET: usize = 0;
@@ -97,10 +96,6 @@ pub struct ImuData {
     pub hk_data: ImuHKData,
 }
 
-/// Clocks out any stuck I2C transaction on the bus.
-/// Call this with the SCL/SDA pins as open-drain GPIO BEFORE handing them
-/// to the I2C peripheral. If SDA is held low by a sensor frozen mid-byte,
-/// this pulses SCL up to 9 times to finish the byte, then issues a STOP.
 pub fn recover_bus<SCL, SDA>(scl: &mut SCL, sda: &mut SDA)
 where
     SCL: OutputPin,
@@ -122,7 +117,7 @@ where
         }
     }
 
-    // STOP condition: SDA low → high while SCL high
+    // STOP condition: SDA low to high while SCL high
     let _ = sda.set_low();
     delay();
     let _ = scl.set_high();
